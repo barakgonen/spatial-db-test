@@ -1,0 +1,116 @@
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, Segoe UI, Roboto, sans-serif;
+  color: #1a1a2e;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 16px;
+  background: #0f3460;
+  color: white;
+}
+
+header h1 {
+  font-size: 18px;
+  margin: 0;
+  flex: 0 0 auto;
+}
+
+.arch-toggle {
+  display: flex;
+  gap: 16px;
+  flex: 1;
+}
+
+.arch-toggle label {
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.grafana-link {
+  color: #e8b93f;
+  text-decoration: none;
+  font-size: 14px;
+}
+
+main {
+  display: flex;
+  height: calc(100vh - 48px);
+}
+
+#map {
+  flex: 1;
+  height: 100%;
+}
+
+#sidebar {
+  width: 320px;
+  overflow-y: auto;
+  padding: 12px;
+  background: #f4f4f8;
+  border-left: 1px solid #ddd;
+}
+
+#sidebar section {
+  margin-bottom: 20px;
+  background: white;
+  padding: 10px;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+#sidebar h2 {
+  font-size: 13px;
+  text-transform: uppercase;
+  color: #666;
+  margin: 0 0 8px;
+}
+
+#benchmark-form label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 6px;
+  gap: 8px;
+}
+
+#benchmark-form input {
+  width: 110px;
+}
+
+.button-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+button {
+  cursor: pointer;
+  background: #0f3460;
+  color: white;
+  border: none;
+  padding: 6px 12px;
+  border-radius: 4px;
+}
+
+button:hover {
+  background: #16467f;
+}
+
+pre {
+  white-space: pre-wrap;
+  font-size: 11px;
+  background: #f0f0f5;
+  padding: 6px;
+  border-radius: 4px;
+  max-height: 200px;
+  overflow-y: auto;
+}

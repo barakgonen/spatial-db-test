@@ -1,0 +1,28 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: interface-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["interface-service:8081"]
+
+  - job_name: db-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["db-service:8082"]
+
+  - job_name: memory-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["memory-service:8083"]
+
+  - job_name: websocket-gateway
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["websocket-gateway:8084"]
+
+  - job_name: replay-generator
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["replay-generator:8085"]

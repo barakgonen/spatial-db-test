@@ -1,0 +1,95 @@
+{
+  "title": "Ship Tracker Benchmark Platform",
+  "uid": "ship-tracker",
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Ingest Throughput (observations/sec)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [
+        { "expr": "rate(observations_ingested_total[1m])", "legendFormat": "ingested/sec" }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "WebSocket Messages Sent (by architecture)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [
+        { "expr": "rate(websocket_messages_sent_total{architecture=\"db\"}[1m])", "legendFormat": "db" },
+        { "expr": "rate(websocket_messages_sent_total{architecture=\"memory\"}[1m])", "legendFormat": "memory" }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Track Query Latency - getById (avg, by service)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [
+        { "expr": "rate(tracks_getById_seconds_sum[1m]) / rate(tracks_getById_seconds_count[1m])", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Geo Query Latency - inRadius (avg, by service)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "rate(tracks_inRadius_seconds_sum[1m]) / rate(tracks_inRadius_seconds_count[1m])", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "CPU Usage (by service)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 16 },
+      "targets": [
+        { "expr": "process_cpu_usage", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "JVM Heap Used (by service)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 16 },
+      "targets": [
+        { "expr": "sum(jvm_memory_used_bytes{area=\"heap\"}) by (application)", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Connected WebSocket Clients",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 16 },
+      "targets": [
+        { "expr": "websocket_clients_connected", "legendFormat": "clients" }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Memory Architecture: Tracked Vessels / Spatial Cells",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "targets": [
+        { "expr": "memory_store_size", "legendFormat": "store size" },
+        { "expr": "memory_spatial_index_tracked", "legendFormat": "indexed vessels" },
+        { "expr": "memory_spatial_index_cells", "legendFormat": "spatial cells" }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Memory Architecture: Replay/Cache Rebuild Duration (ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "targets": [
+        { "expr": "memory_replay_rebuild_duration_ms", "legendFormat": "rebuild duration ms" }
+      ]
+    }
+  ]
+}

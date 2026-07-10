@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Ship Tracker Benchmark Platform</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>Ship Tracker Benchmark Platform</h1>
+    <div class="arch-toggle">
+      <label><input type="radio" name="arch" value="db" checked /> Database Architecture</label>
+      <label><input type="radio" name="arch" value="memory" /> In-Memory Architecture</label>
+    </div>
+    <a class="grafana-link" href="http://localhost:3000" target="_blank" rel="noopener">Open Grafana &#8599;</a>
+  </header>
+
+  <main>
+    <div id="map"></div>
+
+    <aside id="sidebar">
+      <section id="stats-panel">
+        <h2>Live Stats</h2>
+        <div>DB tracks: <span id="db-count">0</span></div>
+        <div>Memory tracks: <span id="memory-count">0</span></div>
+        <div>DB msgs/sec: <span id="db-rate">0</span></div>
+        <div>Memory msgs/sec: <span id="memory-rate">0</span></div>
+      </section>
+
+      <section id="selected-panel">
+        <h2>Selected Vessel</h2>
+        <pre id="selected-details">Click a vessel marker for details</pre>
+      </section>
+
+      <section id="search-panel">
+        <h2>Geospatial Search</h2>
+        <button id="search-area-btn">Search vessels in current view</button>
+        <div id="search-results"></div>
+      </section>
+
+      <section id="benchmark-panel">
+        <h2>Benchmark Control</h2>
+        <form id="benchmark-form">
+          <label>Name <input type="text" name="name" value="test1" /></label>
+          <label>Vessels <input type="number" name="vesselCount" value="100" min="1" /></label>
+          <label>Rate (updates/sec/vessel) <input type="number" step="0.1" name="updateRatePerSecPerVessel" value="1" min="0.1" /></label>
+          <label>Burst duration (sec) <input type="number" name="burstDurationSec" value="40" min="1" /></label>
+          <label>Burst interval (sec) <input type="number" name="burstIntervalSec" value="60" min="1" /></label>
+          <label>Total duration (sec) <input type="number" name="totalDurationSec" value="1800" min="1" /></label>
+          <div class="button-row">
+            <button type="submit" id="start-btn">Start</button>
+            <button type="button" id="stop-btn">Stop</button>
+          </div>
+        </form>
+        <pre id="benchmark-status">idle</pre>
+      </section>
+    </aside>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7/bundles/stomp.umd.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
