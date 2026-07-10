@@ -3,6 +3,7 @@ services:
   kafka:
     image: apache/kafka:latest
     container_name: ais-kafka
+    restart: unless-stopped
     ports:
       - "29092:29092"
     environment:
@@ -25,6 +26,7 @@ services:
   postgres:
     image: postgis/postgis:16-3.4
     container_name: ais-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_DB: aistracker
       POSTGRES_USER: aistracker
@@ -42,6 +44,7 @@ services:
   redis:
     image: redis:7-alpine
     container_name: ais-redis
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -53,6 +56,7 @@ services:
   prometheus:
     image: prom/prometheus:v3.9.0
     container_name: ais-prometheus
+    restart: unless-stopped
     volumes:
       - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
     ports:
@@ -61,6 +65,7 @@ services:
   grafana:
     image: grafana/grafana:12.3.0
     container_name: ais-grafana
+    restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: admin
       GF_SECURITY_ADMIN_PASSWORD: admin
@@ -77,6 +82,7 @@ services:
   interface-service:
     build: ./interface-service
     container_name: ais-interface-service
+    restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     ports:
@@ -88,6 +94,7 @@ services:
   db-service:
     build: ./db-service
     container_name: ais-db-service
+    restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       POSTGRES_HOST: postgres
@@ -110,6 +117,7 @@ services:
   memory-service:
     build: ./memory-service
     container_name: ais-memory-service
+    restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     ports:
@@ -121,6 +129,7 @@ services:
   websocket-gateway:
     build: ./websocket-gateway
     container_name: ais-websocket-gateway
+    restart: unless-stopped
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     ports:
@@ -132,6 +141,7 @@ services:
   replay-generator:
     build: ./replay-generator
     container_name: ais-replay-generator
+    restart: unless-stopped
     environment:
       INTERFACE_SERVICE_URL: http://interface-service:8081
     ports:
@@ -142,6 +152,7 @@ services:
   ui:
     build: ./ui
     container_name: ais-ui
+    restart: unless-stopped
     ports:
       - "8080:80"
     depends_on:

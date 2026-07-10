@@ -10,8 +10,9 @@
   <header>
     <h1>Ship Tracker Benchmark Platform</h1>
     <div class="arch-toggle">
-      <label><input type="radio" name="arch" value="db" checked /> Database Architecture</label>
-      <label><input type="radio" name="arch" value="memory" /> In-Memory Architecture</label>
+      <label><input type="checkbox" id="show-db" checked /> <span class="dot dot-db"></span> Database</label>
+      <label><input type="checkbox" id="show-memory" checked /> <span class="dot dot-memory"></span> In-Memory</label>
+      <label><input type="checkbox" id="show-compare" checked /> Compare lag</label>
     </div>
     <a class="grafana-link" href="http://localhost:3000" target="_blank" rel="noopener">Open Grafana &#8599;</a>
   </header>
@@ -26,6 +27,15 @@
         <div>Memory tracks: <span id="memory-count">0</span></div>
         <div>DB msgs/sec: <span id="db-rate">0</span></div>
         <div>Memory msgs/sec: <span id="memory-rate">0</span></div>
+        <div>Vessels compared: <span id="compare-count">0</span></div>
+        <div>Avg lag: <span id="avg-lag">0</span> ms</div>
+        <div>Max lag: <span id="max-lag">0</span> ms</div>
+        <div class="legend">
+          <div><span class="legend-line" style="background:#2a9d8f"></span> lag &lt; 1s</div>
+          <div><span class="legend-line" style="background:#f4a261"></span> lag 1-3s</div>
+          <div><span class="legend-line" style="background:#e63946"></span> lag &gt; 3s</div>
+          <div><span class="legend-ring"></span> more up-to-date side</div>
+        </div>
       </section>
 
       <section id="selected-panel">
@@ -35,6 +45,12 @@
 
       <section id="search-panel">
         <h2>Geospatial Search</h2>
+        <label>Search via
+          <select id="search-arch">
+            <option value="db">DB</option>
+            <option value="memory">Memory</option>
+          </select>
+        </label>
         <button id="search-area-btn">Search vessels in current view</button>
         <div id="search-results"></div>
       </section>
@@ -59,6 +75,7 @@
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://unpkg.com/leaflet-polylinedecorator@1.6.0/dist/leaflet.polylineDecorator.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@stomp/stompjs@7/bundles/stomp.umd.min.js"></script>
   <script src="config.js"></script>

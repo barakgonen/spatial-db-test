@@ -6,21 +6,28 @@
 
   const layers = {
     db: L.layerGroup().addTo(map),
-    memory: L.layerGroup(),
+    memory: L.layerGroup().addTo(map),
   };
+  const compareLayer = L.layerGroup().addTo(map);
   const markers = { db: new Map(), memory: new Map() };
+  const comparisons = new Map(); // shipId -> { line, decorator, lagMs }
   const counts = { db: 0, memory: 0 };
   const msgCounters = { db: 0, memory: 0 };
 
-  let activeArch = 'db';
+  let selectedArch = null;
+  let selectedShipId = null;
 
-  document.querySelectorAll('input[name="arch"]').forEach((radio) => {
-    radio.addEventListener('change', (e) => {
-      if (!e.target.checked) return;
-      map.removeLayer(layers[activeArch]);
-      activeArch = e.target.value;
-      map.addLayer(layers[activeArch]);
-    });
+  document.getElementById('show-db').addEventListener('change', (e) => {
+    if (e.target.checked) map.addLayer(layers.db);
+    else map.removeLayer(layers.db);
+  });
+  document.getElementById('show-memory').addEventListener('change', (e) => {
+    if (e.target.checked) map.addLayer(layers.memory);
+    else map.removeLayer(layers.memory);
+  });
+  document.getElementById('show-compare').addEventListener('change', (e) => {
+    if (e.target.checked) map.addLayer(compareLayer);
+    else map.removeLayer(compareLayer);
   });
 
   function serviceUrlFor(arch) {
@@ -37,7 +44,11 @@
         color: arch === 'db' ? '#1f77b4' : '#d62728',
         fillOpacity: 0.8,
       });
-      marker.on('click', () => showDetails(track));
+      marker.on('click', () => {
+        selectedArch = arch;
+        selectedShipId = marker._track.shipId;
+        showDetails(marker._track);
+      });
       marker.addTo(layer);
       map_.set(track.shipId, marker);
       counts[arch] = map_.size;
@@ -46,10 +57,84 @@
       marker.setLatLng([track.latitude, track.longitude]);
     }
     marker._track = track;
+
+    // Keep the detail panel live if this update is for the currently selected vessel.
+    if (arch === selectedArch && track.shipId === selectedShipId) {
+      showDetails(track);
+    }
+
+    updateComparison(track.shipId);
   }
 
   function showDetails(track) {
     document.getElementById('selected-details').textContent = JSON.stringify(track, null, 2);
+  }
+
+  // --- DB vs Memory comparison: connect same-shipId markers, highlight the more up-to-date side ---
+  function lagColorFor(lagMs) {
+    if (lagMs > 3000) return '#e63946';
+    if (lagMs > 1000) return '#f4a261';
+    return '#2a9d8f';
+  }
+
+  function updateComparison(shipId) {
+    const dbMarker = markers.db.get(shipId);
+    const memMarker = markers.memory.get(shipId);
+    let comp = comparisons.get(shipId);
+
+    if (!dbMarker || !memMarker) {
+      if (comp) {
+        compareLayer.removeLayer(comp.line);
+        if (comp.decorator) compareLayer.removeLayer(comp.decorator);
+        comparisons.delete(shipId);
+        refreshLagStats();
+      }
+      return;
+    }
+
+    const dbTime = Date.parse(dbMarker._track.lastUpdate);
+    const memTime = Date.parse(memMarker._track.lastUpdate);
+    const lagMs = Math.abs(dbTime - memTime);
+    // Order points [laggard, leader] so an arrowhead at the line's end points at the more up-to-date side.
+    const dbAhead = dbTime >= memTime;
+    const from = dbAhead ? memMarker.getLatLng() : dbMarker.getLatLng();
+    const to = dbAhead ? dbMarker.getLatLng() : memMarker.getLatLng();
+    const color = lagColorFor(lagMs);
+
+    if (!comp) {
+      const line = L.polyline([from, to], { color, weight: 2, opacity: 0.8, dashArray: '4,5' }).addTo(compareLayer);
+      comp = { line };
+      comparisons.set(shipId, comp);
+    } else {
+      comp.line.setLatLngs([from, to]);
+      comp.line.setStyle({ color });
+    }
+    comp.line.bindTooltip(`${shipId}: ${lagMs} ms lag (${dbAhead ? 'db' : 'memory'} ahead)`);
+    comp.lagMs = lagMs;
+
+    if (comp.decorator) compareLayer.removeLayer(comp.decorator);
+    if (window.L.polylineDecorator) {
+      comp.decorator = L.polylineDecorator(comp.line, {
+        patterns: [
+          {
+            offset: '100%',
+            repeat: 0,
+            symbol: L.Symbol.arrowHead({ pixelSize: 10, polygon: true, pathOptions: { color, fillOpacity: 1 } }),
+          },
+        ],
+      }).addTo(compareLayer);
+    }
+
+    refreshLagStats();
+  }
+
+  function refreshLagStats() {
+    const lags = Array.from(comparisons.values()).map((c) => c.lagMs).filter((v) => v != null);
+    document.getElementById('compare-count').textContent = lags.length;
+    document.getElementById('avg-lag').textContent = lags.length
+      ? Math.round(lags.reduce((a, b) => a + b, 0) / lags.length)
+      : 0;
+    document.getElementById('max-lag').textContent = lags.length ? Math.round(Math.max(...lags)) : 0;
   }
 
   // --- WebSocket live updates ---
@@ -79,8 +164,9 @@
 
   // --- Geospatial search over the current viewport ---
   document.getElementById('search-area-btn').addEventListener('click', async () => {
+    const arch = document.getElementById('search-arch').value;
     const bounds = map.getBounds();
-    const url = new URL(serviceUrlFor(activeArch) + '/tracks/in-area');
+    const url = new URL(serviceUrlFor(arch) + '/tracks/in-area');
     url.searchParams.set('minLat', bounds.getSouth());
     url.searchParams.set('minLon', bounds.getWest());
     url.searchParams.set('maxLat', bounds.getNorth());
@@ -89,7 +175,7 @@
       const res = await fetch(url);
       const tracks = await res.json();
       document.getElementById('search-results').textContent = tracks.length + ' vessel(s) in view';
-      tracks.forEach((t) => upsertMarker(activeArch, t));
+      tracks.forEach((t) => upsertMarker(arch, t));
     } catch (e) {
       document.getElementById('search-results').textContent = 'Search failed: ' + e;
     }

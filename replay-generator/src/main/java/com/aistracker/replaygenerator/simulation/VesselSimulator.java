@@ -14,6 +14,11 @@ public class VesselSimulator {
     private static final double MIN_LON = 0.0;
     private static final double MAX_LON = 30.0;
 
+    // Real vessel speeds (5-25 knots) move a few meters per tick - invisible when
+    // watching a region-wide map. Scale simulated travel time so motion is
+    // actually visible in the UI within a few seconds; not physically realistic.
+    private static final double DEMO_SPEED_MULTIPLIER = 60.0;
+
     private final String shipId;
     private double latitude;
     private double longitude;
@@ -34,7 +39,7 @@ public class VesselSimulator {
         ThreadLocalRandom rnd = ThreadLocalRandom.current();
         headingDegrees = (headingDegrees + rnd.nextDouble(-5, 5) + 360) % 360;
 
-        double distanceDeg = (speedKnots * 1.852 / 3600.0) / 111.0;
+        double distanceDeg = (speedKnots * 1.852 / 3600.0) / 111.0 * DEMO_SPEED_MULTIPLIER;
         double headingRad = Math.toRadians(headingDegrees);
         latitude += Math.cos(headingRad) * distanceDeg;
         longitude += Math.sin(headingRad) * distanceDeg / Math.cos(Math.toRadians(latitude));
