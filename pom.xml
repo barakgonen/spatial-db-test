@@ -25,6 +25,7 @@
     <module>websocket-gateway</module>
     <module>replay-generator</module>
     <module>query-results-manager</module>
+    <module>query-manager</module>
   </modules>
 
   <properties>

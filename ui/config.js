@@ -4,4 +4,5 @@ const CONFIG = {
   memoryServiceUrl: 'http://localhost:8083',
   websocketGatewayUrl: 'http://localhost:8084',
   replayGeneratorUrl: 'http://localhost:8085',
+  queryManagerUrl: 'http://localhost:8087',
 };

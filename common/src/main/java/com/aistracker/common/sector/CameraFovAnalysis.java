@@ -7,6 +7,8 @@ import java.util.List;
 public class CameraFovAnalysis {
 
     private String cameraName;
+    /** The query-manager event this comparison answers - both db and memory reacted to this exact same event. */
+    private long eventId;
     private Instant analyzedAt;
     private CameraFovResultMessage db;
     private CameraFovResultMessage memory;
@@ -24,6 +26,14 @@ public class CameraFovAnalysis {
 
     public void setCameraName(String cameraName) {
         this.cameraName = cameraName;
+    }
+
+    public long getEventId() {
+        return eventId;
+    }
+
+    public void setEventId(long eventId) {
+        this.eventId = eventId;
     }
 
     public Instant getAnalyzedAt() {

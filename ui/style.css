@@ -140,6 +140,64 @@ main {
   margin-top: 10px;
 }
 
+#query-log-table-wrap {
+  max-height: 320px;
+  overflow-y: auto;
+  margin-top: 8px;
+  border: 1px solid #eee;
+  border-radius: 4px;
+}
+
+#query-log-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+#query-log-table th,
+#query-log-table td {
+  text-align: right;
+  padding: 3px 5px;
+  border-bottom: 1px solid #eee;
+}
+
+#query-log-table th:nth-child(1),
+#query-log-table td:nth-child(1),
+#query-log-table th:nth-child(2),
+#query-log-table td:nth-child(2) {
+  text-align: left;
+}
+
+#query-log-table thead th {
+  position: sticky;
+  top: 0;
+  background: #f4f4f8;
+  z-index: 1;
+}
+
+#query-log-table td.ql-only {
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: help;
+}
+
+#query-log-table tr.ql-mismatch {
+  background: #fdeced;
+}
+
+#query-log-camera-filter {
+  flex: 1;
+  min-width: 0;
+}
+
+#query-log-success-rate {
+  font-weight: 600;
+  color: #1a1a2e;
+}
+
 .progress-bar {
   width: 100%;
   height: 10px;
@@ -261,6 +319,49 @@ main {
 .cf-course-row {
   font-size: 11px;
   margin-bottom: 4px;
+}
+
+.cf-event-badge {
+  font-size: 9px;
+  font-weight: 400;
+  color: #888;
+}
+
+.cf-query-meta {
+  font-size: 10px;
+  color: #666;
+  margin-bottom: 4px;
+}
+
+.cf-diff-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.cf-diff-col {
+  flex: 1;
+  min-width: 0;
+}
+
+.cf-diff-col strong {
+  font-size: 10px;
+  color: #666;
+  display: block;
+  margin-bottom: 2px;
+  font-weight: 600;
+}
+
+.cf-only-db-list,
+.cf-only-mem-list {
+  font-size: 10px;
+  color: #333;
+  max-height: 60px;
+  overflow-y: auto;
+  background: #f7f7fa;
+  border-radius: 3px;
+  padding: 3px 4px;
+  word-break: break-all;
 }
 
 .entity-collapse-toggle {

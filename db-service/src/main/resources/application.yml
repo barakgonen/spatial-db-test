@@ -8,6 +8,12 @@ spring:
     url: jdbc:postgresql://${POSTGRES_HOST:localhost}:${POSTGRES_PORT:5432}/${POSTGRES_DB:aistracker}
     username: ${POSTGRES_USER:aistracker}
     password: ${POSTGRES_PASSWORD:aistracker}
+    hikari:
+      # Fixed-size pool, eagerly established at startup - by default HikariCP grows lazily from
+      # 1 connection, which serializes every concurrent camera/zone query AND every ingest write
+      # from the Kafka consumer through that single connection until load forces it to grow.
+      maximum-pool-size: 10
+      minimum-idle: 10
   jpa:
     hibernate:
       ddl-auto: validate
@@ -16,6 +22,12 @@ spring:
       hibernate:
         jdbc:
           time_zone: UTC
+          # Lets saveAll() in TrackWriteService.writeBatch actually send one multi-row JDBC batch
+          # per flush instead of one round trip per row - order_inserts/order_updates group same-
+          # shaped statements together so consecutive rows can share a batch.
+          batch_size: 100
+        order_inserts: true
+        order_updates: true
   flyway:
     enabled: true
     locations: classpath:db/migration
@@ -40,11 +52,25 @@ spring:
       properties:
         spring.json.add.type.headers: false
 
+# Batches ObservationConsumer's Postgres writes instead of one transaction per Kafka message.
+# Disabled by default so existing behavior/durability is unchanged unless explicitly opted into.
+# See TrackWriteService/ObservationConsumer for the tradeoffs (tracks/Redis/websocket updates lag
+# by up to interval-millis, and track_history rows land in flush-sized groups instead of singly).
+db-write-batch:
+  enabled: true
+  interval-millis: 100
+  # Safety valve: flush early if this many observations pile up before the timer fires, so a
+  # traffic spike can't grow the in-memory buffer unbounded while waiting for the next tick.
+  max-size: 500
+
 management:
   endpoints:
     web:
       exposure:
         include: health,prometheus,info
+      cors:
+        allowed-origins: "*"
+        allowed-methods: GET
   endpoint:
     health:
       probes:

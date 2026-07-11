@@ -6,6 +6,7 @@ import com.aistracker.common.model.TrackObservation;
 import com.aistracker.memoryservice.geo.GridSpatialIndex;
 import com.aistracker.memoryservice.replay.ReplayState;
 import com.aistracker.memoryservice.store.TrackStore;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
@@ -47,6 +48,7 @@ public class ObservationConsumer implements ConsumerSeekAware {
     private final Map<Integer, Long> targetEndOffsets = new ConcurrentHashMap<>();
     private final Map<Integer, Boolean> caughtUpPartitions = new ConcurrentHashMap<>();
     private volatile int assignedPartitionCount = 0;
+    private final Counter writeCounter;
 
     public ObservationConsumer(TrackStore store, GridSpatialIndex index, TrackUpdatePublisher publisher,
                                 ReplayState replayState, KafkaAdmin kafkaAdmin, MeterRegistry meterRegistry) {
@@ -59,6 +61,7 @@ public class ObservationConsumer implements ConsumerSeekAware {
         meterRegistry.gauge("memory.spatial_index.tracked", index, GridSpatialIndex::trackedCount);
         meterRegistry.gauge("memory.spatial_index.cells", index, GridSpatialIndex::cellCount);
         meterRegistry.gauge("memory.replay.rebuild_duration_ms", replayState, s -> s.rebuildDuration().toMillis());
+        this.writeCounter = meterRegistry.counter("store.write.operations");
     }
 
     @Override
@@ -108,6 +111,7 @@ public class ObservationConsumer implements ConsumerSeekAware {
         track.getPipeline().setGeoUpdatedAt(Instant.now());
 
         publisher.publish(track);
+        writeCounter.increment();
 
         checkReplayProgress(record.partition(), record.offset());
     }

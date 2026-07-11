@@ -43,13 +43,15 @@ graph LR
     K3 --> WS
     WS -->|STOMP| UI[Browser UI]
 
-    UI -->|"POST /camera-fov-subscription, multiple named cameras"| DB
-    UI -->|"POST /camera-fov-subscription, multiple named cameras"| MEM
-    DB -->|produce CameraFovResultMessage, per camera| K7[("Kafka<br/>camera-fov-results-db")]
-    MEM -->|produce CameraFovResultMessage, per camera| K8[("Kafka<br/>camera-fov-results-memory")]
+    UI -->|"POST /camera-fov-subscription, single source of truth"| QM[query-manager]
+    QM -->|produce CameraQueryEvent, per camera, own timer, monotonic eventId| K6[("Kafka<br/>camera-query-events")]
+    K6 --> DB
+    K6 --> MEM
+    DB -->|produce CameraFovResultMessage, eventId + result| K7[("Kafka<br/>camera-fov-results-db")]
+    MEM -->|produce CameraFovResultMessage, eventId + result| K8[("Kafka<br/>camera-fov-results-memory")]
     K7 --> QRM[query-results-manager]
     K8 --> QRM
-    QRM -->|produce CameraFovAnalysis| K9[("Kafka<br/>camera-fov-analysis")]
+    QRM -->|produce CameraFovAnalysis, correlated by eventId| K9[("Kafka<br/>camera-fov-analysis")]
     K9 --> WS
     WS -->|"STOMP /topic/camera-fov-analysis"| UI
 
@@ -62,6 +64,7 @@ graph LR
     Prom -.-> WS
     Prom -.-> RG
     Prom -.-> QRM
+    Prom -.-> QM
     Graf[Grafana] --> Prom
 ```
 
@@ -69,13 +72,14 @@ graph LR
 
 | Module | Role |
 |---|---|
-| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` (identical REST APIs including `/tracks/in-fov` and `/tracks/in-radar-zone`), the camera field-of-view recurring-subscription building block (`CameraFovSubscriptionManager` - a *map* of independently-scheduled named cameras, shared by both architectures, the sole DB-vs-memory query comparison mechanism), and `RadarZoneConfig` (pure geometry - name/center/maxRangeKm, no query behavior, used only by `replay-generator` to confine traffic generation) |
+| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` (identical REST APIs including `/tracks/in-fov` and `/tracks/in-radar-zone`), `CameraFovConfig`/`CameraQueryEvent`/`CameraFovResultMessage`/`CameraFovAnalysis` (the camera query pipeline's shared message types), and `RadarZoneConfig` (pure geometry - name/center/maxRangeKm, no query behavior, used only by `replay-generator` to confine traffic generation) |
 | `interface-service` | Ingests observations over REST, validates, normalizes, publishes to Kafka |
-| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->`/`ST_Azimuth`; runs its own recurring camera-FOV subscriptions against PostGIS |
-| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index (bearing calc via a standard great-circle formula); runs its own recurring camera-FOV subscriptions against the grid index |
+| `query-manager` | Single source of truth for camera definitions (`/camera-fov-subscription`) and the *only* clock driving camera queries: one timer per camera, resolving dynamic rotation centrally, publishing a `CameraQueryEvent` (with a per-camera monotonic `eventId`) that both backends react to - replaces the old design where each backend ran its own independent, drifting per-camera schedule |
+| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->`/`ST_Azimuth`; reacts to `camera-query-events` and answers each one against PostGIS. Optionally batches its Postgres writes - see [Write batching](#write-batching-db-service) |
+| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index (bearing calc via a standard great-circle formula); reacts to `camera-query-events` and answers each one against the grid index |
 | `websocket-gateway` | Bridges Kafka → UI: consumes `track-updates-*` and `camera-fov-analysis`, pushes to the UI over STOMP/WebSocket. This bridge is identical regardless of which Kafka topic is behind it |
 | `replay-generator` | Synthetic vessel traffic generator; REST control API. Also owns radar zone definitions (`/radar-zones`) - pure geometry that confines new vessel spawn/roam to a zone's circle; zones never query db-service/memory-service |
-| `query-results-manager` | Consumes both architectures' raw camera-FOV-query result streams, correlates the latest pair per camera name (since several can be active at once), computes query time / start-time drift / target-set diff, publishes the comparison |
+| `query-results-manager` | Consumes both architectures' raw camera-FOV-query result streams, correlates them by **(camera name, eventId)** - an exact 1:1 match for the same query round, not an approximation of "whatever's latest from each side" - computes query time / start-time drift / target-set diff, publishes the comparison |
 | `ui` | Static Leaflet + STOMP.js frontend (nginx), no build step |
 | `monitoring/` | Prometheus scrape config + Grafana provisioning/dashboard |
 
@@ -86,6 +90,7 @@ graph LR
 | `track-observations` | interface-service | db-service, memory-service | `shipId` |
 | `track-updates-db` | db-service | websocket-gateway | `shipId` |
 | `track-updates-memory` | memory-service | websocket-gateway | `shipId` |
+| `camera-query-events` | query-manager | db-service, memory-service | camera name |
 | `camera-fov-results-db` | db-service | query-results-manager | camera name |
 | `camera-fov-results-memory` | memory-service | query-results-manager | camera name |
 | `camera-fov-analysis` | query-results-manager | websocket-gateway | camera name |
@@ -100,10 +105,6 @@ GET  /tracks/in-radius?lat=&lon=&radiusKm=
 GET  /tracks/nearest?lat=&lon=&limit=
 GET  /tracks/in-fov?cameraLat=&cameraLon=&courseDeg=&halfAngleDeg=&maxRangeKm=
 GET  /tracks/in-radar-zone?centerLat=&centerLon=&minRangeKm=&maxRangeKm=
-
-POST   /camera-fov-subscription   {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis, dynamic}
-DELETE /camera-fov-subscription/{name}
-GET    /camera-fov-subscription
 ```
 
 `/tracks/in-fov` answers "what's currently in this camera's field of view":
@@ -113,7 +114,9 @@ correctly wraps through 0/360 - e.g. course=0, halfAngleDeg=15 matches
 bearings in `[345,360) ∪ [0,15]`). db-service computes bearing via PostGIS's
 `ST_Azimuth`; memory-service uses a standard great-circle bearing formula —
 both apply the identical wraparound test, verified to return byte-identical
-target sets across a live 80-vessel test.
+target sets across a live 80-vessel test. Neither backend schedules this
+query itself anymore - see [query-manager's API](#camera-fov-subscription)
+below for the recurring version.
 
 `/tracks/in-radar-zone` answers "what's currently in this radar's coverage":
 targets between `minRangeKm` (near-field blind zone, 0 for none) and
@@ -121,11 +124,23 @@ targets between `minRangeKm` (near-field blind zone, 0 for none) and
 one-shot geo query, unrelated to the `/radar-zones` traffic-generation API
 below - db-service and memory-service don't know about named radar zones.
 
-`/camera-fov-subscription` is multi-valued: each named camera is
-independently scheduled on both `db-service` and `memory-service`, so
-several can run concurrently, each producing its own live DB-vs-memory
-comparison. This is the platform's only recurring query subscription -
-`replay-generator`'s separate `/radar-zones` API (see
+### `query-manager` REST API
+
+```
+POST   /camera-fov-subscription   {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis, dynamic}
+DELETE /camera-fov-subscription/{name}
+GET    /camera-fov-subscription
+```
+
+The single source of truth for camera definitions - db-service and
+memory-service no longer expose this endpoint themselves, or know a camera
+exists until query-manager's timer fires and they receive a
+`CameraQueryEvent` for it over Kafka (see
+[sequence diagram 2](#2-camera-fov-subscription--multiple-named-cameras-each-an-angular-field-of-view)).
+Multi-valued: each named camera gets its own independent timer inside
+query-manager, so several can run concurrently, each producing its own live
+DB-vs-memory comparison. This is the platform's only recurring query
+subscription - `replay-generator`'s separate `/radar-zones` API (see
 [Benchmark tools](#benchmark-tools)) is pure traffic-generation geometry
 with no query behavior at all.
 
@@ -139,6 +154,21 @@ Requires Docker + Docker Compose, Java 21, Maven.
 
 This builds all Maven modules, then `docker compose up --build`.
 
+For a full clean slate (wipes Postgres, Kafka, and Redis - all accumulated
+tracks/history/cache gone, radar zones/cameras/benchmark config gone too
+since those live in-process, not on disk):
+
+```bash
+./restart.sh
+```
+
+`docker compose down -v --remove-orphans`, then `mvn clean package` (not
+just `package` - see the Maven incremental-compiler lesson below), then
+`docker compose up --build`. Useful after a long session of test runs has
+left `db-service`'s Postgres holding stale historical rows that
+`memory-service` no longer has (see the operational note below) - `run.sh`
+alone won't clear that, since Postgres's volume survives a normal restart.
+
 | Service | URL |
 |---|---|
 | UI | http://localhost:8080 |
@@ -148,6 +178,7 @@ This builds all Maven modules, then `docker compose up --build`.
 | websocket-gateway | http://localhost:8084 (STOMP endpoint `/ws`) |
 | replay-generator | http://localhost:8085 |
 | query-results-manager | http://localhost:8086 |
+| query-manager | http://localhost:8087 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 (admin/admin) |
 | Kafka (external) | localhost:29092 |
@@ -203,33 +234,37 @@ sequenceDiagram
 
 ### 2. Camera FOV Subscription — multiple named cameras, each an angular field of view
 
-The "which is faster and more correct to query" question, modeled as a
-native recurring capability of each backend rather than an external poller:
-the UI sends a camera config directly to both `db-service` and
-`memory-service`; each queries its **own** storage on its **own** schedule
-for that camera's angular cone (bearing ± half-angle, within a max range)
-and publishes a `CameraFovResultMessage` to its own Kafka topic. Any number
-of named cameras can run concurrently, each independently scheduled and
-independently compared - this is the platform's only recurring query
-subscription; radar zones (below) are traffic-generation geometry only. A
-camera "moves" by re-POSTing its name with new coordinates, which replaces
+The "which is faster and more correct to query" question, driven by a
+**single shared clock** rather than two independent ones: the UI registers
+a camera with `query-manager` only (the sole source of truth for camera
+definitions); `query-manager` runs one timer per camera and, on every tick,
+resolves the camera's current course (rotating it if `dynamic`) and
+publishes one `CameraQueryEvent` - tagged with a per-camera monotonic
+`eventId` (1, 2, 3, ...) - that **both** `db-service` and `memory-service`
+react to. Each queries its own storage for that exact event's parameters and
+publishes a `CameraFovResultMessage` carrying the same `eventId` back.
+`query-results-manager` correlates by **(camera name, eventId)** - an exact
+1:1 match for the identical query round, not an approximation of "whatever's
+latest from each side." Any number of named cameras can run concurrently,
+each with its own timer inside `query-manager` and its own independent
+comparison - this is the platform's only recurring query subscription; radar
+zones (below) are traffic-generation geometry only. A camera "moves" by
+re-POSTing its name with new coordinates to `query-manager`, which replaces
 just that camera's schedule.
 
-A camera can also be `dynamic`: instead of a fixed `courseDeg`, each backend
-independently rotates the query cone 1&deg;/sec clockwise (wrapping at 360)
-from the moment the camera was created, computed fresh on every tick from
-elapsed time - `courseDeg` on the stored config stays the *starting* course;
-the course actually used for a given tick's query is published per-message
-as `effectiveCourseDeg`. Since both sides start their own clock independently
-(their POSTs land a few ms apart), there's a correspondingly tiny drift in
-which course each side used for a given round - the same kind of natural
-skew `startTimeDeltaMs` already measures for static cameras, just applied to
-angle instead of time. This lets a dynamic camera's query cost/correctness
-be compared against a static one under otherwise identical conditions.
+Because `query-manager` resolves the course centrally and puts it directly
+in the event, a `dynamic` camera's rotation (1&deg;/sec clockwise, wrapping
+at 360, computed from elapsed time since the camera was created) is
+guaranteed byte-identical on both sides for a given `eventId` - there's no
+independent-clock drift to account for on the angle, unlike `startTimeDeltaMs`
+(Kafka consumer processing lag between the two sides reacting to the same
+event, which still exists and is still measured).
 
 ```mermaid
 sequenceDiagram
     participant U as User (UI)
+    participant QM as query-manager
+    participant K1 as Kafka (camera-query-events)
     participant DB as db-service
     participant PG as PostGIS
     participant MEM as memory-service
@@ -240,31 +275,32 @@ sequenceDiagram
     participant KA as Kafka (camera-fov-analysis)
     participant WS as websocket-gateway
 
-    U->>DB: POST /camera-fov-subscription {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis}
-    U->>MEM: POST /camera-fov-subscription {same config}
+    U->>QM: POST /camera-fov-subscription {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis, dynamic}
+    QM->>QM: start this camera's own timer
 
-    Note over DB,MEM: each camera independently scheduled - multiple cameras run concurrently
+    loop every intervalMillis, this camera only
+        QM->>QM: eventId++, resolve effectiveCourseDeg<br/>(rotates if dynamic, else = courseDeg)
+        QM->>K1: publish CameraQueryEvent(camera, eventId, effectiveCourseDeg, ...)
+        K1->>DB: consume
+        K1->>MEM: consume
 
-    par DB: recurring query for this camera
-        loop every intervalMillis
+        par DB reacts to this event
             DB->>PG: ST_DWithin(range) AND bearing via ST_Azimuth within cone [wraps 0/360]
             PG-->>DB: matching rows
-            DB->>KDB: publish CameraFovResultMessage(camera=name)
-        end
-    and Memory: recurring query for this camera
-        loop every intervalMillis
+            DB->>KDB: publish CameraFovResultMessage(camera, eventId, result)
+        and Memory reacts to this event
             MEM->>GRID: shipIdsNear(range) -> exact distance filter
             MEM->>MEM: bearing via great-circle formula, same wraparound cone test
-            MEM->>KMEM: publish CameraFovResultMessage(camera=name)
+            MEM->>KMEM: publish CameraFovResultMessage(camera, eventId, result)
         end
-    end
 
-    KDB->>QRM: consume, keyed by camera name
-    KMEM->>QRM: consume, keyed by camera name
-    QRM->>QRM: per-camera: dbQueryTimeMs, memoryQueryTimeMs,<br/>startTimeDeltaMs, onlyInDb, onlyInMemory, matched
-    QRM->>KA: publish CameraFovAnalysis(camera=name)
-    KA->>WS: consume
-    WS->>U: STOMP /topic/camera-fov-analysis (routed to the matching camera's UI card by name)
+        KDB->>QRM: consume, keyed by (camera, eventId)
+        KMEM->>QRM: consume, keyed by (camera, eventId)
+        QRM->>QRM: once both arrive for this eventId: dbQueryTimeMs,<br/>memoryQueryTimeMs, startTimeDeltaMs, onlyInDb, onlyInMemory, matched
+        QRM->>KA: publish CameraFovAnalysis(camera, eventId)
+        KA->>WS: consume
+        WS->>U: STOMP /topic/camera-fov-analysis (routed to the matching camera's UI card by name)
+    end
 ```
 
 ### 3. Radar Zones — traffic-generation geometry, no query behavior
@@ -346,24 +382,23 @@ curl -X DELETE http://localhost:8085/radar-zones/radar-north
 ### Camera FOV Subscription
 
 This is the platform's actual DB-vs-memory comparison mechanism - an
-angular-cone query, run independently on both backends, on a live recurring
-schedule. Define as many cameras as you like. A camera "moves" by re-POSTing
-its name with new coordinates, replacing just that camera's schedule.
+angular-cone query, triggered by `query-manager`'s single per-camera timer
+and answered independently by both backends for every event. Define as many
+cameras as you like; one POST is enough (no more dual-POST to both
+backends - `query-manager` is the only place a camera is registered). A
+camera "moves" by re-POSTing its name with new coordinates, replacing just
+that camera's schedule. Add `"dynamic": true` to rotate the cone 1&deg;/sec
+clockwise instead of holding a fixed `courseDeg`.
 
 ```bash
-curl -X POST http://localhost:8082/camera-fov-subscription -H 'Content-Type: application/json' -d '{
+curl -X POST http://localhost:8087/camera-fov-subscription -H 'Content-Type: application/json' -d '{
   "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
-  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
+  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000, "dynamic": false
 }'
-curl -X POST http://localhost:8083/camera-fov-subscription -H 'Content-Type: application/json' -d '{
-  "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
-  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
-}'
-curl http://localhost:8082/camera-fov-subscription              # list active cameras
-curl -X DELETE http://localhost:8082/camera-fov-subscription/camera-alpha
-curl -X DELETE http://localhost:8083/camera-fov-subscription/camera-alpha
+curl http://localhost:8087/camera-fov-subscription              # list active cameras
+curl -X DELETE http://localhost:8087/camera-fov-subscription/camera-alpha
 
-curl http://localhost:8086/analysis/camera-fov/status   # {cameraName: CameraFovAnalysis, ...}
+curl http://localhost:8086/analysis/camera-fov/status   # {cameraName: CameraFovAnalysis, ...} - each entry now carries the eventId it answers
 ```
 
 ### Vessel traffic generator
@@ -421,12 +456,18 @@ progress bar, polled every 2s.
     click "Click map to place camera", form collapsed behind a "+ Add
     Camera" button), each drawn as its own colored FOV cone (polygon) plus
     a camera marker; each camera is a collapsible card with a live
-    DB-vs-Memory comparison (query time, target counts,
-    common/only-in-db/only-in-memory) and a trash-can icon to remove it. A
-    "Dynamic" checkbox marks a camera as rotating - its card gets a
-    &#128260; badge and a live "current course" readout, and its cone
-    visibly rotates on the map on every incoming analysis message (driven
-    by the live `effectiveCourseDeg`, not a separate client-side timer).
+    DB-vs-Memory comparison and a trash-can icon to remove it. The card
+    shows the query number (`eventId`, also visible as a `#N` badge in the
+    header even while collapsed) and local receive time of the latest
+    round, query time and target count per side, start-time delta, common
+    count, and - not just counts - the **actual shipIds** that differ,
+    listed separately under "Only in DB" / "Only in Memory" (capped at 20
+    shown, with a "+N more" suffix; the count itself is always the true,
+    uncapped total). A "Dynamic" checkbox marks a camera as rotating - its
+    card gets a &#128260; badge and a live "current course" readout, and its
+    cone visibly rotates on the map on every incoming analysis message
+    (driven by the live `effectiveCourseDeg`, not a separate client-side
+    timer).
     "Export cameras" / "Import cameras" mirror the Radar Zones ones, except
     import POSTs each camera to *both* `db-service` and `memory-service`
     (matching the add-form's own dual-POST behavior)
@@ -447,21 +488,109 @@ progress bar, polled every 2s.
     live progress bar and percentage (elapsed vs. `totalDurationSec`,
     computed server-side by `replay-generator` and included in every
     `/benchmarks/status` response as `progressPercent`)
+- **Query Log panel** — a running table of every completed camera FOV
+  comparison round, across all cameras, most recent first: receive time,
+  camera name, query number (`eventId`), query time and target count per
+  side, start-time delta, common count, the actual shipIds only in DB /
+  only in Memory (truncated in the cell with a hover tooltip showing the
+  full list), and a match/mismatch mark (mismatched rows highlighted). A
+  live **success rate** line above the table shows the matched/total
+  percentage for whatever's currently in view. A **camera filter**
+  dropdown (auto-populated from every camera name ever seen in the log,
+  including ones since removed, so historical data stays reachable) scopes
+  the table, the success rate, and the CSV export all to one camera at a
+  time - or leave it on "All cameras" for the combined view. Kept
+  client-side only, capped at 1000 rows total (oldest dropped first,
+  regardless of camera) so a long-running session doesn't grow the tab's
+  memory unbounded. "Export CSV" downloads whatever the current filter
+  shows (ISO timestamps, semicolon-joined shipId lists so commas inside a
+  cell don't collide with the CSV delimiter); "Clear log" empties
+  everything without affecting the backend or any cards
+- Live Stats also shows each side's **writes/sec** and **queries/sec**,
+  polled client-side straight from `/actuator/prometheus` every 3s and
+  rate-computed the same way `rate()` does server-side (diff two counter
+  reads, divide by elapsed seconds) - see below for what's counted
 - Link to Grafana
 
 ## Metrics & Grafana
 
-Every service exposes `/actuator/prometheus`; Prometheus scrapes all six
+Every service exposes `/actuator/prometheus`; Prometheus scrapes all seven
 Java services every 5s. The provisioned Grafana dashboard ("Ship Tracker
 Benchmark Platform") includes: ingest throughput, websocket message rate,
 per-service CPU/heap, `getById`/`inRadius` query latency, connected clients,
 memory-architecture cache/index size and rebuild duration, and three panels
 for the Camera FOV Subscription (query time by service, query start-time
-delta between the two independent schedules, target-set mismatch count),
-broken out by camera name (a `camera` Prometheus tag), since several can be
-active at once. Mismatch count should be ~0 throughout; nonzero is a real
-correctness signal, not just a speed difference. Radar zones don't appear
-here - they don't query either backend, so there's nothing to measure.
+delta between the two sides reacting to the same query-manager event,
+target-set mismatch count), broken out by camera name (a `camera` Prometheus
+tag), since several can be active at once. Mismatch count should be ~0
+throughout; nonzero is a real correctness signal, not just a speed
+difference. Radar zones don't appear here - they don't query either
+backend, so there's nothing to measure.
+
+**Write/query operation counters** — `store.write.operations` (a plain
+Micrometer `Counter`, no tags) increments once per track-observation
+processed by each backend's Kafka consumer, i.e. one per committed write
+regardless of how many underlying SQL statements or data-structure updates
+that takes. `store.query.operations` (tagged by `operation`, e.g.
+`tracks.getAll`, `tracks.inRadius`, `cameraFov`) increments once per served
+read - every `/tracks/*` REST call (instrumented once, in
+`AbstractTrackController`, covering both backends) plus every reactive
+Camera FOV query answered in response to a query-manager event. Two Grafana
+panels ("Write Operations" / "Query Operations", both `sum(rate(...[1m]))
+by (application)`) plot these side by side by architecture; the same raw
+counters back the Live Stats writes/sec · queries/sec readout in the UI.
+memory-service's write count also includes replay-on-restart catch-up, so
+expect a large spike immediately after any memory-service restart, not just
+during live traffic.
+
+## Write batching (db-service)
+
+`db-service` normally opens one Postgres transaction per observation (one
+`INSERT` into `track_history`, one upsert into `tracks`). `db-write-batch`
+in `db-service/application.yml` lets it instead buffer incoming observations
+in memory and flush them as a single batch, either every `interval-millis`
+or once `max-size` observations pile up, whichever comes first:
+
+```yaml
+db-write-batch:
+  enabled: false      # opt-in - existing per-observation behavior unless turned on
+  interval-millis: 100
+  max-size: 500        # safety cap: flush early if this many arrive before the timer fires
+```
+
+Turn it on by setting `enabled: true` and rebuilding/restarting db-service
+(`mvn -pl common,db-service -am clean package -DskipTests` then
+`docker compose up --build -d db-service`). With it on, `track_history`
+still gets one row per observation - only the number of round trips to
+Postgres drops - but `tracks`/Redis/the `track-updates-db` websocket publish
+only take the *latest* observation per shipId in each flush, since any
+earlier one in the same window would have been immediately overwritten by
+it anyway. Under a synthetic load test (1000 obs/sec across 20 vessels),
+this cut `store_write_operations_total` on db-service from ~1000/sec to
+~10/sec - one flush per `interval-millis` window, independent of input
+rate, instead of one per observation - directly visible on the "Write
+Operations" Grafana panel and the Live Stats writes/sec readout described
+above (with batching on, one increment there means one flush, not one
+observation - the whole point is watching that number drop).
+
+**Tradeoffs, not free lunch:**
+- `tracks`/Redis/the live map lag db-service's true ingest by up to
+  `interval-millis` - memory-service has no such lag (still updates
+  immediately per observation) - so the two architectures' *current-state*
+  views can differ by that window while batching is on. This is expected,
+  not a correctness bug; `track_history` (the durable record of every
+  observation) is unaffected either way.
+- Kafka offsets are only acknowledged once a flush actually lands in
+  Postgres (manual ack, via a dedicated container factory in
+  `ObservationConsumerKafkaConfig` - see its Javadoc for why it can't reuse
+  Spring Boot's default one), not right after the message is read. A crash
+  mid-buffer causes Kafka to redeliver the unflushed observations on
+  restart rather than silently dropping them - the durability guarantee is
+  preserved, just deferred to flush time instead of per-message.
+- `hibernate.jdbc.batch_size`/`order_inserts`/`order_updates` are set
+  unconditionally in `application.yml` to let `saveAll()` actually send
+  multi-row JDBC batches; this only has an effect when db-write-batch is on
+  (single-row `save()` calls have nothing to batch).
 
 ## Known v1 scope simplifications
 
@@ -496,3 +625,42 @@ Documented intentionally, not silently dropped:
   reset/durability semantics. For a clean comparison after a long test
   session, reset both: recreate `kafka`, `TRUNCATE tracks, track_history`,
   `redis-cli FLUSHALL`, then restart `db-service`/`memory-service`.
+- **Fixed during development**: `websocket-gateway` used Spring's default
+  512KB STOMP send-buffer-size-limit. A benchmark run with several hundred
+  vessels at multiple updates/sec/vessel can burst past that in well under a
+  second if the browser's JS event loop can't drain fast enough, and Spring
+  responds by forcibly terminating the session (`Buffer size ... exceeds the
+  allowed limit 524288`) rather than degrading gracefully - this showed up
+  as one architecture's live map/stats silently freezing at 0 while the
+  other kept working, even though both backends were healthy and answering
+  queries correctly the whole time. Fixed by raising
+  `WebSocketTransportRegistration.sendBufferSizeLimit` to 8MB (and
+  `sendTimeLimit` to 20s) in `WebSocketConfig`, giving a slow client enough
+  slack to catch up between a run's burst windows instead of getting cut off.
+- **Fixed during development**: `db-service`/`memory-service`'s
+  `WebMvcConfigurer.addCorsMappings("/**")` CORS setup (which does open up
+  every `@RestController` endpoint, e.g. `/tracks/*`) does **not** cover
+  Spring Boot Actuator endpoints - Actuator registers its own
+  `WebMvcEndpointHandlerMapping` outside the regular Spring MVC dispatch
+  path that `CorsRegistry` hooks into, so `/actuator/prometheus` was still
+  same-origin-only. This silently broke the UI's client-side writes/sec ·
+  queries/sec readout (the `fetch()` call failed with no visible error,
+  just a stuck `-`) despite `curl` working fine, since `curl` doesn't
+  enforce CORS. Fixed with a separate `management.endpoints.web.cors.*`
+  block in each service's `application.yml`.
+- **Fixed during development**: db-service's default
+  `kafkaListenerContainerFactory` couldn't be overridden the "normal" way
+  (a `@Bean` requesting Spring Boot's autoconfigured
+  `ConsumerFactory<Object, Object> kafkaConsumerFactory`) to switch it to
+  manual ack for write batching - Spring Boot's own bean for it carries
+  `@ConditionalOnMissingBean(ConsumerFactory.class)`, and that check is
+  type-erasure-based: it treats *any* `ConsumerFactory` bean, regardless of
+  generic parameters, as "one already exists." `CameraQueryEventKafkaConfig`
+  already registers a `ConsumerFactory<String, CameraQueryEvent>` bean
+  elsewhere in db-service, so Spring Boot silently skipped creating its
+  default one, and the override bean failed to start with "No qualifying
+  bean of type ConsumerFactory<Object, Object>." Fixed in
+  `ObservationConsumerKafkaConfig` by building a standalone
+  `ConsumerFactory`/container factory pair from
+  `KafkaProperties.buildConsumerProperties()` instead of trying to reuse
+  the (silently-absent) autoconfigured one.

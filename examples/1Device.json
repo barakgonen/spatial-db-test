@@ -1,0 +1,30 @@
+{
+  "name": "1 Devices",
+  "burstDurationSec": 40,
+  "burstIntervalSec": 60,
+  "totalDurationSec": 1800,
+  "workloads": [
+    {
+      "zone": {
+        "name": "radar1",
+        "centerLat": 32.1002,
+        "centerLon": 34.2497,
+        "maxRangeKm": 50
+      },
+      "vesselCount": 100,
+      "updateRatePerSecPerVessel": 4
+    }
+  ],
+  "cameras": [
+    {
+      "name": "camera1",
+      "cameraLat": 31.6984,
+      "cameraLon": 34.2332,
+      "courseDeg": 0,
+      "halfAngleDeg": 35,
+      "maxRangeKm": 70,
+      "intervalMillis": 1000,
+      "dynamic": false
+    }
+  ]
+}

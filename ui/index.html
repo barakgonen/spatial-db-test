@@ -27,6 +27,8 @@
         <div>Memory tracks: <span id="memory-count">0</span></div>
         <div>DB msgs/sec: <span id="db-rate">0</span></div>
         <div>Memory msgs/sec: <span id="memory-rate">0</span></div>
+        <div>DB writes/sec: <span id="db-write-rate">-</span> &middot; queries/sec: <span id="db-query-rate">-</span></div>
+        <div>Memory writes/sec: <span id="memory-write-rate">-</span> &middot; queries/sec: <span id="memory-query-rate">-</span></div>
         <div>Vessels compared: <span id="compare-count">0</span></div>
         <div>Avg lag: <span id="avg-lag">0</span> ms</div>
         <div>Max lag: <span id="max-lag">0</span> ms</div>
@@ -70,7 +72,7 @@
         </div>
 
         <h3>Cameras</h3>
-        <p class="hint">Define one or more cameras. Each camera's field of view is targets within <code>maxRangeKm</code> whose bearing from the camera is within <code>&plusmn;halfAngleDeg</code> of <code>courseDeg</code>. Each camera runs its own recurring detection query independently on both backends, compared the same way as the other subscriptions.</p>
+        <p class="hint">Define one or more cameras. Each camera's field of view is targets within <code>maxRangeKm</code> whose bearing from the camera is within <code>&plusmn;halfAngleDeg</code> of <code>courseDeg</code>. query-manager triggers the same query on both backends at once, so results are compared exact round-for-round rather than "latest vs latest."</p>
         <button type="button" id="camera-add-toggle-btn" class="add-entity-btn">+ Add Camera</button>
         <form id="camera-fov-form" class="collapsible-form" hidden>
           <label>Name <input type="text" name="name" value="camera1" /></label>
@@ -124,6 +126,31 @@
           <div id="benchmark-progress-label" class="hint">0%</div>
         </div>
         <pre id="benchmark-status">idle</pre>
+      </section>
+
+      <section id="query-log-panel">
+        <h2>Query Log</h2>
+        <p class="hint">Every camera FOV comparison round, across all cameras, most recent
+          first - query number, when the UI received it, timing, and which shipIds differed.
+          Kept in the browser only (up to 1000 rows; older rows drop off as new ones arrive).
+          "Export CSV" downloads whatever the camera filter below currently shows.</p>
+        <div class="button-row">
+          <select id="query-log-camera-filter"><option value="">All cameras</option></select>
+          <button type="button" id="query-log-export-btn">Export CSV</button>
+          <button type="button" id="query-log-clear-btn">Clear log</button>
+        </div>
+        <div id="query-log-success-rate" class="hint">Success rate: no data yet</div>
+        <div id="query-log-table-wrap">
+          <table id="query-log-table">
+            <thead>
+              <tr>
+                <th>Time</th><th>Camera</th><th>#</th><th>DB ms</th><th>Mem ms</th>
+                <th>DB cnt</th><th>Mem cnt</th><th>Common</th><th>Only DB</th><th>Only Mem</th><th>Match</th>
+              </tr>
+            </thead>
+            <tbody id="query-log-tbody"></tbody>
+          </table>
+        </div>
       </section>
     </aside>
   </main>

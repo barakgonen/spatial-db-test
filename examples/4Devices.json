@@ -1,0 +1,90 @@
+{
+  "name": "4 Devices",
+  "burstDurationSec": 40,
+  "burstIntervalSec": 60,
+  "totalDurationSec": 1800,
+  "workloads": [
+    {
+      "zone": {
+        "name": "radar1",
+        "centerLat": 32.1002,
+        "centerLon": 34.2497,
+        "maxRangeKm": 50
+      },
+      "vesselCount": 100,
+      "updateRatePerSecPerVessel": 4
+    },
+    {
+      "zone": {
+        "name": "radar2",
+        "centerLat": 32.2378,
+        "centerLon": 35.12,
+        "maxRangeKm": 30
+      },
+      "vesselCount": 100,
+      "updateRatePerSecPerVessel": 3
+    },
+    {
+      "zone": {
+        "name": "radar3",
+        "centerLat": 31.7322,
+        "centerLon": 35.0706,
+        "maxRangeKm": 30
+      },
+      "vesselCount": 100,
+      "updateRatePerSecPerVessel": 2
+    },
+    {
+      "zone": {
+        "name": "radar4",
+        "centerLat": 31.2708,
+        "centerLon": 34.3975,
+        "maxRangeKm": 43
+      },
+      "vesselCount": 20,
+      "updateRatePerSecPerVessel": 1
+    }
+  ],
+  "cameras": [
+    {
+      "name": "camera3",
+      "cameraLat": 32.235,
+      "cameraLon": 35.1551,
+      "courseDeg": 0,
+      "halfAngleDeg": 15,
+      "maxRangeKm": 30,
+      "intervalMillis": 1000,
+      "dynamic": true
+    },
+    {
+      "name": "camera4",
+      "cameraLat": 31.3483,
+      "cameraLon": 34.4222,
+      "courseDeg": 0,
+      "halfAngleDeg": 20,
+      "maxRangeKm": 15,
+      "intervalMillis": 1000,
+      "dynamic": true
+    },
+    {
+      "name": "camera1",
+      "cameraLat": 31.6984,
+      "cameraLon": 34.2332,
+      "courseDeg": 0,
+      "halfAngleDeg": 35,
+      "maxRangeKm": 70,
+      "intervalMillis": 1000,
+      "dynamic": false
+    },
+    {
+      "name": "camera2",
+      "cameraLat": 31.6942,
+      "cameraLon": 35.1167,
+      "courseDeg": 0,
+      "halfAngleDeg": 15,
+      "maxRangeKm": 30,
+      "intervalMillis": 1000,
+      "dynamic": false
+    }
+  ]
+}

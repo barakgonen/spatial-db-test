@@ -27,6 +27,9 @@ management:
     web:
       exposure:
         include: health,prometheus,info
+      cors:
+        allowed-origins: "*"
+        allowed-methods: GET
   endpoint:
     health:
       probes:

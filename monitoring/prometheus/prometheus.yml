@@ -31,3 +31,8 @@ scrape_configs:
     metrics_path: /actuator/prometheus
     static_configs:
       - targets: ["query-results-manager:8086"]
+
+  - job_name: query-manager
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["query-manager:8087"]

@@ -159,6 +159,52 @@
     msgCounters.memory = 0;
   }, 1000);
 
+  // --- Write/query operations per sec, per architecture: polls each backend's own
+  // /actuator/prometheus (already CORS-open) and diffs the store.write.operations /
+  // store.query.operations counters between polls to get a live rate, mirroring what the
+  // "Write/Query Operations" Grafana panels show, without needing to leave the app. ---
+  function sumPrometheusCounter(text, metricName) {
+    let sum = 0;
+    let found = false;
+    for (const line of text.split('\n')) {
+      if (line.startsWith(metricName + '{') || line.startsWith(metricName + ' ')) {
+        const match = line.match(/\s([0-9.eE+-]+)\s*$/);
+        if (match) {
+          sum += parseFloat(match[1]);
+          found = true;
+        }
+      }
+    }
+    return found ? sum : null;
+  }
+
+  const opsRateState = { db: { write: null, query: null, t: null }, memory: { write: null, query: null, t: null } };
+
+  async function pollOpsRate(arch, baseUrl) {
+    try {
+      const text = await (await fetch(baseUrl + '/actuator/prometheus')).text();
+      const write = sumPrometheusCounter(text, 'store_write_operations_total');
+      const query = sumPrometheusCounter(text, 'store_query_operations_total');
+      const now = Date.now();
+      const prev = opsRateState[arch];
+      if (prev.t != null && write != null && query != null) {
+        const dtSec = (now - prev.t) / 1000;
+        if (dtSec > 0) {
+          document.getElementById(arch + '-write-rate').textContent = Math.max(0, (write - prev.write) / dtSec).toFixed(1);
+          document.getElementById(arch + '-query-rate').textContent = Math.max(0, (query - prev.query) / dtSec).toFixed(1);
+        }
+      }
+      opsRateState[arch] = { write, query, t: now };
+    } catch (e) {
+      // service not reachable this round; leave last known values on screen
+    }
+  }
+
+  setInterval(() => {
+    pollOpsRate('db', CONFIG.dbServiceUrl);
+    pollOpsRate('memory', CONFIG.memoryServiceUrl);
+  }, 3000);
+
   // --- Benchmark control: one vessel-count + rate workload per radar zone, so different
   // radars can be exercised at different reporting rates within the same run. Every defined
   // radar zone is included by default; the trash icon excludes a zone from THIS benchmark
@@ -310,10 +356,10 @@
 
     let cameraConfigs = [];
     try {
-      const res = await fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription');
+      const res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription');
       if (res.ok) cameraConfigs = await res.json();
     } catch (err) {
-      // db-service not reachable; still export whatever radar/benchmark settings we have
+      // query-manager not reachable; still export whatever radar/benchmark settings we have
     }
 
     if (workloads.length === 0 && cameraConfigs.length === 0) {
@@ -405,18 +451,14 @@
         continue;
       }
       try {
-        const [dbRes, memRes] = await Promise.all([
-          fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
-          }),
-          fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
-          }),
-        ]);
-        if (!dbRes.ok || !memRes.ok) throw new Error(`db=${dbRes.status} memory=${memRes.status}`);
+        const res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         removedCameraNames.delete(camera.name);
         const entry = drawCameraFov(camera);
         ensureCameraCard(camera.name, entry.color, camera.dynamic);
+        updateQueryLogCameraOptions();
       } catch (err) {
         failures.push(`camera ${camera.name}: ${err.message || err}`);
       }
@@ -538,11 +580,12 @@
       card.innerHTML = `
         <div class="entity-card-header">
           <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
-          <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name} <span class="dynamic-badge" title="Rotates 1&deg;/sec clockwise" hidden>&#128260; dynamic</span></strong>
+          <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name} <span class="dynamic-badge" title="Rotates 1&deg;/sec clockwise" hidden>&#128260; dynamic</span> <span class="cf-event-badge" title="Latest query number">-</span></strong>
           <button type="button" class="remove-entity-btn" title="Remove camera" aria-label="Remove camera">&#128465;</button>
         </div>
         <div class="entity-card-body collapsed">
           <div class="cf-course-row" hidden>current course: <span class="cf-current-course">-</span></div>
+          <div class="cf-query-meta">query <strong>#<span class="cf-event-id">-</span></strong> &middot; received <span class="cf-received-at">-</span></div>
           <table>
             <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
             <tbody>
@@ -550,7 +593,17 @@
               <tr><td>target count</td><td class="cf-db-count">-</td><td class="cf-mem-count">-</td></tr>
             </tbody>
           </table>
-          <div>start delta: <span class="cf-start-delta">-</span> ms | common: <span class="cf-common">-</span> | only db: <span class="cf-only-db">-</span> | only mem: <span class="cf-only-mem">-</span></div>
+          <div>start delta: <span class="cf-start-delta">-</span> ms | common: <span class="cf-common">-</span></div>
+          <div class="cf-diff-row">
+            <div class="cf-diff-col">
+              <strong>Only in DB (<span class="cf-only-db-count">0</span>)</strong>
+              <div class="cf-only-db-list">-</div>
+            </div>
+            <div class="cf-diff-col">
+              <strong>Only in Memory (<span class="cf-only-mem-count">0</span>)</strong>
+              <div class="cf-only-mem-list">-</div>
+            </div>
+          </div>
           <div class="entity-verdict">waiting for first comparison...</div>
         </div>
       `;
@@ -575,20 +628,17 @@
     if (!e.target.classList.contains('remove-entity-btn')) return;
     const name = card.dataset.cameraName;
     removedCameraNames.add(name);
-    let dbRes, memRes;
+    let res;
     try {
-      [dbRes, memRes] = await Promise.all([
-        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription/' + encodeURIComponent(name), { method: 'DELETE' }),
-        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription/' + encodeURIComponent(name), { method: 'DELETE' }),
-      ]);
+      res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription/' + encodeURIComponent(name), { method: 'DELETE' });
     } catch (err) {
       removedCameraNames.delete(name);
       alert('Failed to remove camera: ' + err);
       return;
     }
-    if (!dbRes.ok || !memRes.ok) {
+    if (!res.ok) {
       removedCameraNames.delete(name);
-      alert(`Failed to remove camera: db=${dbRes.status} memory=${memRes.status}`);
+      alert('Failed to remove camera: ' + res.status);
       return;
     }
     removeCameraVisual(name);
@@ -618,7 +668,7 @@
 
   document.getElementById('camera-export-btn').addEventListener('click', async () => {
     try {
-      const res = await fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription');
+      const res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription');
       if (!res.ok) {
         alert('Failed to export cameras: ' + res.status);
         return;
@@ -658,15 +708,10 @@
     }
 
     const results = await Promise.allSettled(cameraConfigs.map(async (camera) => {
-      const [dbRes, memRes] = await Promise.all([
-        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
-        }),
-        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
-        }),
-      ]);
-      if (!dbRes.ok || !memRes.ok) throw new Error(`${camera.name || '(unnamed)'}: db=${dbRes.status} memory=${memRes.status}`);
+      const res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+      });
+      if (!res.ok) throw new Error(`${camera.name || '(unnamed)'}: HTTP ${res.status}`);
       return camera;
     }));
     const succeeded = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
@@ -676,6 +721,7 @@
       removedCameraNames.delete(camera.name);
       const entry = drawCameraFov(camera);
       ensureCameraCard(camera.name, entry.color, camera.dynamic);
+      updateQueryLogCameraOptions();
     });
 
     if (failed.length > 0) {
@@ -716,21 +762,17 @@
       dynamic: cameraForm.dynamic.checked,
     };
     try {
-      const [dbRes, memRes] = await Promise.all([
-        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
-        }),
-        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
-        }),
-      ]);
-      if (!dbRes.ok || !memRes.ok) {
-        alert(`Failed to add camera: db=${dbRes.status} memory=${memRes.status}`);
+      const res = await fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+      });
+      if (!res.ok) {
+        alert('Failed to add camera: ' + res.status);
         return;
       }
       removedCameraNames.delete(config.name);
       const entry = drawCameraFov(config);
       ensureCameraCard(config.name, entry.color, config.dynamic);
+      updateQueryLogCameraOptions();
       cameraForm.hidden = true;
       cameraAddToggleBtn.hidden = false;
       // Reset so leftover state (esp. the Dynamic checkbox) doesn't silently carry over to
@@ -741,12 +783,170 @@
     }
   });
 
+  // Entity-diff lists can be long (dozens of shipIds) - cap what's rendered so a card can't
+  // grow unboundedly; the count shown separately is always the true, uncapped total.
+  const ENTITY_DIFF_DISPLAY_CAP = 20;
+  function formatEntityDiffList(ids) {
+    if (ids.length === 0) return 'none';
+    const shown = ids.slice(0, ENTITY_DIFF_DISPLAY_CAP).join(', ');
+    return ids.length > ENTITY_DIFF_DISPLAY_CAP ? `${shown}, +${ids.length - ENTITY_DIFF_DISPLAY_CAP} more` : shown;
+  }
+
+  // --- Query Log: every completed camera FOV comparison round, across all cameras, kept
+  // client-side (capped) so it can be browsed live, filtered per camera, and exported as CSV.
+  const queryLog = [];
+  const QUERY_LOG_MAX = 1000;
+  let queryLogCameraFilter = ''; // '' = all cameras
+  const queryLogKnownCameras = new Set();
+
+  function csvEscape(value) {
+    const str = String(value);
+    return /[",\r\n]/.test(str) ? '"' + str.replace(/"/g, '""') + '"' : str;
+  }
+
+  function queryLogFiltered() {
+    return queryLogCameraFilter ? queryLog.filter((e) => e.cameraName === queryLogCameraFilter) : queryLog;
+  }
+
+  function updateQueryLogCameraOptions() {
+    const select = document.getElementById('query-log-camera-filter');
+    const names = new Set([...cameras.keys(), ...queryLogKnownCameras]);
+    if (names.size === select.options.length - 1
+        && [...names].every((n) => select.querySelector(`option[value="${CSS.escape(n)}"]`))) {
+      return; // no change - avoid rebuilding (and losing focus/selection) on every single entry
+    }
+    const current = select.value;
+    select.innerHTML = '<option value="">All cameras</option>'
+      + [...names].sort().map((n) => `<option value="${n}">${n}</option>`).join('');
+    select.value = names.has(current) ? current : '';
+    queryLogCameraFilter = select.value;
+  }
+
+  function updateQueryLogSuccessRate() {
+    const relevant = queryLogFiltered();
+    const el = document.getElementById('query-log-success-rate');
+    if (relevant.length === 0) {
+      el.textContent = 'Success rate: no data yet';
+      return;
+    }
+    const matched = relevant.filter((e) => e.matched).length;
+    const pct = ((matched / relevant.length) * 100).toFixed(1);
+    const label = queryLogCameraFilter ? ` for ${queryLogCameraFilter}` : ' across all cameras';
+    el.textContent = `Success rate${label}: ${pct}% (${matched}/${relevant.length} matched)`;
+  }
+
+  function buildQueryLogRow(entry) {
+    const row = document.createElement('tr');
+    if (!entry.matched) row.className = 'ql-mismatch';
+    const onlyDbText = entry.onlyInDb.length ? entry.onlyInDb.join(', ') : '-';
+    const onlyMemText = entry.onlyInMemory.length ? entry.onlyInMemory.join(', ') : '-';
+    row.innerHTML = `
+      <td>${entry.receivedAtLocal}</td>
+      <td>${entry.cameraName}</td>
+      <td>${entry.eventId}</td>
+      <td>${entry.dbQueryTimeMs}</td>
+      <td>${entry.memoryQueryTimeMs}</td>
+      <td>${entry.dbTargetCount}</td>
+      <td>${entry.memTargetCount}</td>
+      <td>${entry.commonCount}</td>
+      <td class="ql-only" title="${onlyDbText.replace(/"/g, '&quot;')}">${onlyDbText}</td>
+      <td class="ql-only" title="${onlyMemText.replace(/"/g, '&quot;')}">${onlyMemText}</td>
+      <td>${entry.matched ? '&#10003;' : '&#10007;'}</td>
+    `;
+    return row;
+  }
+
+  function renderQueryLogTable() {
+    const tbody = document.getElementById('query-log-tbody');
+    tbody.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    queryLogFiltered().forEach((entry) => frag.appendChild(buildQueryLogRow(entry)));
+    tbody.appendChild(frag);
+    updateQueryLogSuccessRate();
+  }
+
+  document.getElementById('query-log-camera-filter').addEventListener('change', (e) => {
+    queryLogCameraFilter = e.target.value;
+    renderQueryLogTable();
+  });
+
+  function recordQueryLogEntry(a, receivedAt) {
+    const entry = {
+      receivedAtIso: receivedAt.toISOString(),
+      receivedAtLocal: receivedAt.toLocaleTimeString(),
+      cameraName: a.cameraName,
+      eventId: a.eventId,
+      dbQueryTimeMs: a.dbQueryTimeMs,
+      memoryQueryTimeMs: a.memoryQueryTimeMs,
+      dbTargetCount: a.db.targetCount,
+      memTargetCount: a.memory.targetCount,
+      startTimeDeltaMs: a.startTimeDeltaMs,
+      commonCount: a.commonCount,
+      onlyInDb: a.onlyInDb,
+      onlyInMemory: a.onlyInMemory,
+      matched: a.matched,
+    };
+    queryLog.unshift(entry);
+    if (queryLog.length > QUERY_LOG_MAX) queryLog.length = QUERY_LOG_MAX;
+
+    if (!queryLogKnownCameras.has(entry.cameraName)) {
+      queryLogKnownCameras.add(entry.cameraName);
+      updateQueryLogCameraOptions();
+    }
+
+    if (!queryLogCameraFilter || queryLogCameraFilter === entry.cameraName) {
+      const tbody = document.getElementById('query-log-tbody');
+      tbody.insertBefore(buildQueryLogRow(entry), tbody.firstChild);
+      const maxRows = queryLogCameraFilter ? Infinity : QUERY_LOG_MAX; // filtered view is already <= QUERY_LOG_MAX
+      while (tbody.children.length > maxRows) {
+        tbody.removeChild(tbody.lastChild);
+      }
+    }
+    updateQueryLogSuccessRate();
+  }
+
+  document.getElementById('query-log-export-btn').addEventListener('click', () => {
+    const relevant = queryLogFiltered();
+    if (relevant.length === 0) {
+      alert('No query log entries yet - nothing to export.');
+      return;
+    }
+    const header = ['receivedAt', 'camera', 'eventId', 'dbQueryTimeMs', 'memoryQueryTimeMs',
+      'dbTargetCount', 'memTargetCount', 'startTimeDeltaMs', 'commonCount', 'onlyInDb', 'onlyInMemory', 'matched'];
+    const rows = relevant.map((e) => [
+      e.receivedAtIso, e.cameraName, e.eventId, e.dbQueryTimeMs, e.memoryQueryTimeMs,
+      e.dbTargetCount, e.memTargetCount, e.startTimeDeltaMs, e.commonCount,
+      e.onlyInDb.join(';'), e.onlyInMemory.join(';'), e.matched,
+    ]);
+    const csv = [header, ...rows].map((row) => row.map(csvEscape).join(',')).join('\r\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = queryLogCameraFilter ? `query-log-${queryLogCameraFilter}.csv` : 'query-log.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById('query-log-clear-btn').addEventListener('click', () => {
+    queryLog.length = 0;
+    document.getElementById('query-log-tbody').innerHTML = '';
+    updateQueryLogSuccessRate();
+  });
+
   function onCameraFovAnalysis(msg) {
     const a = JSON.parse(msg.body);
     if (removedCameraNames.has(a.cameraName)) return; // stray message for a camera we just removed
     const existing = cameras.get(a.cameraName);
-    const dynamic = (a.db && a.db.camera.dynamic) || (a.memory && a.memory.camera.dynamic) || false;
+    // Dynamic status comes from local state now - CameraFovResultMessage is flat (no nested
+    // config) since db-service/memory-service only ever see what a query-manager event carried.
+    const dynamic = !!(existing && existing.config && existing.config.dynamic);
     const card = ensureCameraCard(a.cameraName, existing && existing.color, dynamic);
+
+    const receivedAt = new Date();
+    card.querySelector('.cf-event-badge').textContent = '#' + a.eventId;
+    card.querySelector('.cf-event-id').textContent = a.eventId;
+    card.querySelector('.cf-received-at').textContent = receivedAt.toLocaleTimeString();
 
     if (dynamic) {
       const liveCourse = a.db ? a.db.effectiveCourseDeg : (a.memory ? a.memory.effectiveCourseDeg : null);
@@ -768,8 +968,11 @@
     card.querySelector('.cf-mem-count').textContent = a.memory.targetCount;
     card.querySelector('.cf-start-delta').textContent = a.startTimeDeltaMs;
     card.querySelector('.cf-common').textContent = a.commonCount;
-    card.querySelector('.cf-only-db').textContent = a.onlyInDb.length;
-    card.querySelector('.cf-only-mem').textContent = a.onlyInMemory.length;
+    card.querySelector('.cf-only-db-count').textContent = a.onlyInDb.length;
+    card.querySelector('.cf-only-mem-count').textContent = a.onlyInMemory.length;
+    card.querySelector('.cf-only-db-list').textContent = formatEntityDiffList(a.onlyInDb);
+    card.querySelector('.cf-only-mem-list').textContent = formatEntityDiffList(a.onlyInMemory);
+    recordQueryLogEntry(a, receivedAt);
 
     const faster = a.dbQueryTimeMs < a.memoryQueryTimeMs ? 'DB' : 'Memory';
     // Floor at 0.5ms: both sides often round to 0ms for fast in-memory-scale queries,
@@ -784,12 +987,13 @@
   }
 
   // Pick up any cameras already defined (e.g. from before a page reload).
-  fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription')
+  fetch(CONFIG.queryManagerUrl + '/camera-fov-subscription')
     .then((res) => res.json())
     .then((configs) => {
       configs.forEach((config) => {
         const entry = drawCameraFov(config);
         ensureCameraCard(config.name, entry.color, config.dynamic);
+        updateQueryLogCameraOptions();
       });
     })
     .catch(() => { /* db-service not reachable yet; ignore */ });

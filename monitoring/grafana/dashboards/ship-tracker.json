@@ -122,6 +122,26 @@
       "targets": [
         { "expr": "camera_fov_subscription_target_mismatch_count", "legendFormat": "{{camera}}" }
       ]
+    },
+    {
+      "id": 19,
+      "title": "Write Operations (updates/sec, by service)",
+      "type": "timeseries",
+      "description": "How many track-observation writes each backend commits per second - one increment per observation processed in each service's Kafka consumer, regardless of how many underlying SQL statements/data-structure updates that takes. memory-service's writes also include replay-on-restart catch-up, so a spike right after a restart is expected.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
+      "targets": [
+        { "expr": "sum(rate(store_write_operations_total[1m])) by (application)", "legendFormat": "{{application}}" }
+      ]
+    },
+    {
+      "id": 20,
+      "title": "Query Operations (queries/sec, by service)",
+      "type": "timeseries",
+      "description": "How many read/query operations each backend serves per second - every /tracks/* REST call plus every reactive Camera FOV query (one per camera-query-events message), summed across operation types. Break out by the 'operation' tag (tracks.getAll, tracks.inFov, cameraFov, ...) if you need the split.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
+      "targets": [
+        { "expr": "sum(rate(store_query_operations_total[1m])) by (application)", "legendFormat": "{{application}}" }
+      ]
     }
   ]
 }

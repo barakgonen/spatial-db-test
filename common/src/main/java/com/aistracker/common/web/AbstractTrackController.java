@@ -87,6 +87,10 @@ public abstract class AbstractTrackController {
             return supplier.get();
         } finally {
             sample.stop(meterRegistry.timer(metricName));
+            // Counter (not just the timer's own _count) so both REST queries and the camera FOV
+            // query consumer (db-service/memory-service) can feed one combined "how many queries
+            // per second" number, broken out by the "operation" tag when needed.
+            meterRegistry.counter("store.query.operations", "operation", metricName).increment();
         }
     }
 }
