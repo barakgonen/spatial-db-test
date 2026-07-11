@@ -291,6 +291,145 @@
     updateBenchmarkStatusDisplay(await res.json());
   });
 
+  // Export/import the simulation settings form: name, burst timing, and each included zone's
+  // vessel count + rate. Each workload embeds its zone's full geometry (not just the name) so
+  // that importing into an environment where that radar zone doesn't exist yet can create it -
+  // same "load it if missing" behavior as camera import. A simulation is built of radars AND
+  // cameras, so both are captured here, not just the radar-zone workload/burst settings.
+  document.getElementById('sim-export-btn').addEventListener('click', async () => {
+    const rows = Array.from(document.querySelectorAll('#benchmark-zone-rows .benchmark-zone-row'));
+    const workloads = rows.map((row) => {
+      const zoneName = row.dataset.zoneName;
+      const zoneEntry = radarZones.get(zoneName);
+      return {
+        zone: zoneEntry ? zoneEntry.config : { name: zoneName },
+        vesselCount: Number(row.querySelector('.bz-vessel-count').value),
+        updateRatePerSecPerVessel: Number(row.querySelector('.bz-rate').value),
+      };
+    });
+
+    let cameraConfigs = [];
+    try {
+      const res = await fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription');
+      if (res.ok) cameraConfigs = await res.json();
+    } catch (err) {
+      // db-service not reachable; still export whatever radar/benchmark settings we have
+    }
+
+    if (workloads.length === 0 && cameraConfigs.length === 0) {
+      alert('No radar zones included in the simulation and no cameras defined - nothing to export.');
+      return;
+    }
+
+    const data = Object.fromEntries(new FormData(form).entries());
+    const exportObj = {
+      name: data.name,
+      burstDurationSec: Number(data.burstDurationSec),
+      burstIntervalSec: Number(data.burstIntervalSec),
+      totalDurationSec: Number(data.totalDurationSec),
+      workloads,
+      cameras: cameraConfigs,
+    };
+    const blob = new Blob([JSON.stringify(exportObj, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'simulation-settings.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  const simImportBtn = document.getElementById('sim-import-btn');
+  const simImportFile = document.getElementById('sim-import-file');
+  simImportBtn.addEventListener('click', () => simImportFile.click());
+  simImportFile.addEventListener('change', async () => {
+    const file = simImportFile.files[0];
+    simImportFile.value = ''; // allow re-selecting the same file later
+    if (!file) return;
+
+    let imported;
+    try {
+      imported = JSON.parse(await file.text());
+      if (!imported || !Array.isArray(imported.workloads)) throw new Error('expected an object with a "workloads" array');
+    } catch (err) {
+      alert('Failed to read simulation settings file: ' + err);
+      return;
+    }
+
+    const failures = [];
+    for (const w of imported.workloads) {
+      const zoneName = w.zone && w.zone.name;
+      if (!zoneName) {
+        failures.push('a workload entry is missing zone.name');
+        continue;
+      }
+      if (!radarZones.has(zoneName)) {
+        try {
+          const res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(w.zone),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const saved = await res.json();
+          const entry = drawRadarZone(saved);
+          ensureZoneCard(saved.name, entry.color, saved);
+        } catch (err) {
+          failures.push(`${zoneName}: failed to create missing radar zone - ${err.message || err}`);
+          continue;
+        }
+      }
+      excludedBenchmarkZones.delete(zoneName);
+    }
+
+    renderBenchmarkZoneRows();
+
+    // Apply vessel count/rate after the render, so it isn't clobbered by renderBenchmarkZoneRows'
+    // own "preserve on-screen values" pass (which reads whatever was already in the DOM first).
+    imported.workloads.forEach((w) => {
+      const zoneName = w.zone && w.zone.name;
+      if (!zoneName || !radarZones.has(zoneName)) return;
+      const row = document.querySelector(`.benchmark-zone-row[data-zone-name="${CSS.escape(zoneName)}"]`);
+      if (!row) return;
+      row.querySelector('.bz-vessel-count').value = w.vesselCount;
+      row.querySelector('.bz-rate').value = w.updateRatePerSecPerVessel;
+    });
+
+    if (imported.name != null) form.name.value = imported.name;
+    if (imported.burstDurationSec != null) form.burstDurationSec.value = imported.burstDurationSec;
+    if (imported.burstIntervalSec != null) form.burstIntervalSec.value = imported.burstIntervalSec;
+    if (imported.totalDurationSec != null) form.totalDurationSec.value = imported.totalDurationSec;
+
+    const importedCameras = Array.isArray(imported.cameras) ? imported.cameras : [];
+    for (const camera of importedCameras) {
+      if (!camera || !camera.name) {
+        failures.push('a camera entry is missing name');
+        continue;
+      }
+      try {
+        const [dbRes, memRes] = await Promise.all([
+          fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+          }),
+          fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+          }),
+        ]);
+        if (!dbRes.ok || !memRes.ok) throw new Error(`db=${dbRes.status} memory=${memRes.status}`);
+        removedCameraNames.delete(camera.name);
+        const entry = drawCameraFov(camera);
+        ensureCameraCard(camera.name, entry.color, camera.dynamic);
+      } catch (err) {
+        failures.push(`camera ${camera.name}: ${err.message || err}`);
+      }
+    }
+
+    const totalItems = imported.workloads.length + importedCameras.length;
+    if (failures.length > 0) {
+      alert(`Imported ${totalItems - failures.length}/${totalItems} item(s) (radar zones + cameras). Failures:\n` + failures.join('\n'));
+    } else {
+      alert(`Imported simulation settings: ${imported.workloads.length} radar zone(s), ${importedCameras.length} camera(s).`);
+    }
+  });
+
   document.getElementById('stop-btn').addEventListener('click', async () => {
     const res = await fetch(CONFIG.replayGeneratorUrl + '/benchmarks/stop', { method: 'POST' });
     if (!res.ok) {
@@ -333,33 +472,47 @@
   // must not resurrect its card. Cleared when the name is (re-)added.
   const removedCameraNames = new Set();
 
-  function drawCameraFov(config, color) {
-    let entry = cameras.get(config.name);
-    if (entry) {
-      if (entry.marker) map.removeLayer(entry.marker);
-      if (entry.polygon) map.removeLayer(entry.polygon);
-    } else {
-      entry = { color: color || CAMERA_COLORS[nextCameraColorIndex++ % CAMERA_COLORS.length] };
-    }
-    entry.config = config;
+  // Draws the marker+cone for a given course, without touching entry.config - used both by
+  // drawCameraFov (the definitional draw) and by the live rotation redraw for dynamic cameras,
+  // which must NOT overwrite the camera's stored starting courseDeg with the current live one.
+  function drawCameraFovShape(entry, courseDeg) {
+    if (entry.marker) map.removeLayer(entry.marker);
+    if (entry.polygon) map.removeLayer(entry.polygon);
+    const { cameraLat, cameraLon, halfAngleDeg, maxRangeKm, name } = entry.config;
 
-    entry.marker = L.circleMarker([config.cameraLat, config.cameraLon], {
+    entry.marker = L.circleMarker([cameraLat, cameraLon], {
       radius: 7, color: '#1a1a2e', weight: 2, fillColor: entry.color, fillOpacity: 1,
-    }).addTo(map).bindTooltip(config.name);
+    }).addTo(map).bindTooltip(name);
 
     const steps = 24;
     const arcPoints = [];
     for (let i = 0; i <= steps; i++) {
-      const bearing = config.courseDeg - config.halfAngleDeg + (2 * config.halfAngleDeg * i) / steps;
-      arcPoints.push(destinationPoint(config.cameraLat, config.cameraLon, bearing, config.maxRangeKm));
+      const bearing = courseDeg - halfAngleDeg + (2 * halfAngleDeg * i) / steps;
+      arcPoints.push(destinationPoint(cameraLat, cameraLon, bearing, maxRangeKm));
     }
-    const polygonPoints = [[config.cameraLat, config.cameraLon], ...arcPoints, [config.cameraLat, config.cameraLon]];
+    const polygonPoints = [[cameraLat, cameraLon], ...arcPoints, [cameraLat, cameraLon]];
     entry.polygon = L.polygon(polygonPoints, {
       color: entry.color, weight: 2, fillColor: entry.color, fillOpacity: 0.15,
     }).addTo(map);
+  }
 
+  function drawCameraFov(config, color) {
+    let entry = cameras.get(config.name);
+    if (!entry) {
+      entry = { color: color || CAMERA_COLORS[nextCameraColorIndex++ % CAMERA_COLORS.length] };
+    }
+    entry.config = config;
+    drawCameraFovShape(entry, config.courseDeg);
     cameras.set(config.name, entry);
     return entry;
+  }
+
+  // Rotates a dynamic camera's cone to its current live course, without changing the stored
+  // starting courseDeg (that stays whatever was configured when the camera was created).
+  function redrawCameraCone(name, courseDeg) {
+    const entry = cameras.get(name);
+    if (!entry) return;
+    drawCameraFovShape(entry, courseDeg);
   }
 
   function removeCameraVisual(name) {
@@ -374,33 +527,39 @@
     return 'camera-fov-card-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
   }
 
-  function ensureCameraCard(name, color) {
+  function ensureCameraCard(name, color, dynamic) {
     const id = cameraCardId(name);
     let card = document.getElementById(id);
-    if (card) return card;
-    card = document.createElement('div');
-    card.className = 'entity-card';
-    card.id = id;
-    card.dataset.cameraName = name;
-    card.innerHTML = `
-      <div class="entity-card-header">
-        <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
-        <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name}</strong>
-        <button type="button" class="remove-entity-btn" title="Remove camera" aria-label="Remove camera">&#128465;</button>
-      </div>
-      <div class="entity-card-body collapsed">
-        <table>
-          <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
-          <tbody>
-            <tr><td>query time (ms)</td><td class="cf-db-time">-</td><td class="cf-mem-time">-</td></tr>
-            <tr><td>target count</td><td class="cf-db-count">-</td><td class="cf-mem-count">-</td></tr>
-          </tbody>
-        </table>
-        <div>start delta: <span class="cf-start-delta">-</span> ms | common: <span class="cf-common">-</span> | only db: <span class="cf-only-db">-</span> | only mem: <span class="cf-only-mem">-</span></div>
-        <div class="entity-verdict">waiting for first comparison...</div>
-      </div>
-    `;
-    document.getElementById('camera-fov-list').appendChild(card);
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'entity-card';
+      card.id = id;
+      card.dataset.cameraName = name;
+      card.innerHTML = `
+        <div class="entity-card-header">
+          <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
+          <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name} <span class="dynamic-badge" title="Rotates 1&deg;/sec clockwise" hidden>&#128260; dynamic</span></strong>
+          <button type="button" class="remove-entity-btn" title="Remove camera" aria-label="Remove camera">&#128465;</button>
+        </div>
+        <div class="entity-card-body collapsed">
+          <div class="cf-course-row" hidden>current course: <span class="cf-current-course">-</span></div>
+          <table>
+            <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
+            <tbody>
+              <tr><td>query time (ms)</td><td class="cf-db-time">-</td><td class="cf-mem-time">-</td></tr>
+              <tr><td>target count</td><td class="cf-db-count">-</td><td class="cf-mem-count">-</td></tr>
+            </tbody>
+          </table>
+          <div>start delta: <span class="cf-start-delta">-</span> ms | common: <span class="cf-common">-</span> | only db: <span class="cf-only-db">-</span> | only mem: <span class="cf-only-mem">-</span></div>
+          <div class="entity-verdict">waiting for first comparison...</div>
+        </div>
+      `;
+      document.getElementById('camera-fov-list').appendChild(card);
+    }
+    if (dynamic != null) {
+      card.querySelector('.dynamic-badge').hidden = !dynamic;
+      card.querySelector('.cf-course-row').hidden = !dynamic;
+    }
     return card;
   }
 
@@ -516,7 +675,7 @@
     succeeded.forEach((camera) => {
       removedCameraNames.delete(camera.name);
       const entry = drawCameraFov(camera);
-      ensureCameraCard(camera.name, entry.color);
+      ensureCameraCard(camera.name, entry.color, camera.dynamic);
     });
 
     if (failed.length > 0) {
@@ -554,6 +713,7 @@
       halfAngleDeg: Number(data.halfAngleDeg),
       maxRangeKm: Number(data.maxRangeKm),
       intervalMillis: Number(data.intervalMillis),
+      dynamic: cameraForm.dynamic.checked,
     };
     try {
       const [dbRes, memRes] = await Promise.all([
@@ -570,9 +730,12 @@
       }
       removedCameraNames.delete(config.name);
       const entry = drawCameraFov(config);
-      ensureCameraCard(config.name, entry.color);
+      ensureCameraCard(config.name, entry.color, config.dynamic);
       cameraForm.hidden = true;
       cameraAddToggleBtn.hidden = false;
+      // Reset so leftover state (esp. the Dynamic checkbox) doesn't silently carry over to
+      // the next camera added in this session - a checkbox left checked is easy to miss.
+      cameraForm.reset();
     } catch (err) {
       alert('Failed to add camera: ' + err);
     }
@@ -581,7 +744,17 @@
   function onCameraFovAnalysis(msg) {
     const a = JSON.parse(msg.body);
     if (removedCameraNames.has(a.cameraName)) return; // stray message for a camera we just removed
-    const card = ensureCameraCard(a.cameraName, cameras.get(a.cameraName) && cameras.get(a.cameraName).color);
+    const existing = cameras.get(a.cameraName);
+    const dynamic = (a.db && a.db.camera.dynamic) || (a.memory && a.memory.camera.dynamic) || false;
+    const card = ensureCameraCard(a.cameraName, existing && existing.color, dynamic);
+
+    if (dynamic) {
+      const liveCourse = a.db ? a.db.effectiveCourseDeg : (a.memory ? a.memory.effectiveCourseDeg : null);
+      if (liveCourse != null) {
+        redrawCameraCone(a.cameraName, liveCourse);
+        card.querySelector('.cf-current-course').textContent = liveCourse.toFixed(1) + '°';
+      }
+    }
 
     if (!a.db || !a.memory) {
       card.querySelector('.entity-verdict').textContent = 'waiting for both sides to report in...';
@@ -616,7 +789,7 @@
     .then((configs) => {
       configs.forEach((config) => {
         const entry = drawCameraFov(config);
-        ensureCameraCard(config.name, entry.color);
+        ensureCameraCard(config.name, entry.color, config.dynamic);
       });
     })
     .catch(() => { /* db-service not reachable yet; ignore */ });

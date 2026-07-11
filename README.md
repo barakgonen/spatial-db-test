@@ -101,7 +101,7 @@ GET  /tracks/nearest?lat=&lon=&limit=
 GET  /tracks/in-fov?cameraLat=&cameraLon=&courseDeg=&halfAngleDeg=&maxRangeKm=
 GET  /tracks/in-radar-zone?centerLat=&centerLon=&minRangeKm=&maxRangeKm=
 
-POST   /camera-fov-subscription   {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis}
+POST   /camera-fov-subscription   {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis, dynamic}
 DELETE /camera-fov-subscription/{name}
 GET    /camera-fov-subscription
 ```
@@ -214,6 +214,18 @@ independently compared - this is the platform's only recurring query
 subscription; radar zones (below) are traffic-generation geometry only. A
 camera "moves" by re-POSTing its name with new coordinates, which replaces
 just that camera's schedule.
+
+A camera can also be `dynamic`: instead of a fixed `courseDeg`, each backend
+independently rotates the query cone 1&deg;/sec clockwise (wrapping at 360)
+from the moment the camera was created, computed fresh on every tick from
+elapsed time - `courseDeg` on the stored config stays the *starting* course;
+the course actually used for a given tick's query is published per-message
+as `effectiveCourseDeg`. Since both sides start their own clock independently
+(their POSTs land a few ms apart), there's a correspondingly tiny drift in
+which course each side used for a given round - the same kind of natural
+skew `startTimeDeltaMs` already measures for static cameras, just applied to
+angle instead of time. This lets a dynamic camera's query cost/correctness
+be compared against a static one under otherwise identical conditions.
 
 ```mermaid
 sequenceDiagram
@@ -410,14 +422,27 @@ progress bar, polled every 2s.
     Camera" button), each drawn as its own colored FOV cone (polygon) plus
     a camera marker; each camera is a collapsible card with a live
     DB-vs-Memory comparison (query time, target counts,
-    common/only-in-db/only-in-memory) and a trash-can icon to remove it.
+    common/only-in-db/only-in-memory) and a trash-can icon to remove it. A
+    "Dynamic" checkbox marks a camera as rotating - its card gets a
+    &#128260; badge and a live "current course" readout, and its cone
+    visibly rotates on the map on every incoming analysis message (driven
+    by the live `effectiveCourseDeg`, not a separate client-side timer).
     "Export cameras" / "Import cameras" mirror the Radar Zones ones, except
     import POSTs each camera to *both* `db-service` and `memory-service`
     (matching the add-form's own dual-POST behavior)
   - *Simulation Settings*: one vessel-count + reporting-rate row per radar
     zone (every defined zone is included by default); a trash icon on a row
     excludes that zone from *this* run without deleting the zone itself,
-    and a "+ Add to benchmark" control brings an excluded zone back in
+    and a "+ Add to benchmark" control brings an excluded zone back in. A
+    simulation is built of radars *and* cameras, so "Export settings" /
+    "Import settings" cover the whole thing in one file, not just the
+    radar-zone workload: the run name, burst timing, each included zone's
+    vessel count/rate *plus that zone's full geometry* (not just its name),
+    and every currently-defined camera's full config. On import, both
+    radar zones and cameras referenced in the file get created if they
+    don't exist locally yet (from the embedded geometry/config) before
+    their settings are applied - so a single exported file is portable to
+    an environment that has nothing defined yet
   - **&#9654; Play** / **&#9632; Stop** buttons start/stop the run, with a
     live progress bar and percentage (elapsed vs. `totalDurationSec`,
     computed server-side by `replay-generator` and included in every

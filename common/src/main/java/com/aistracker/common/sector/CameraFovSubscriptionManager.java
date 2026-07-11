@@ -7,6 +7,7 @@ import io.micrometer.core.instrument.Timer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,7 @@ import java.util.function.Consumer;
 public class CameraFovSubscriptionManager {
 
     private static final Logger log = LoggerFactory.getLogger(CameraFovSubscriptionManager.class);
+    private static final double DYNAMIC_ROTATION_DEG_PER_SEC = 1.0;
 
     private final String architecture;
     private final TrackQueryService queryService;
@@ -52,9 +54,10 @@ public class CameraFovSubscriptionManager {
         state.executor = Executors.newSingleThreadScheduledExecutor();
         cameras.put(config.getName(), state);
         state.executor.scheduleAtFixedRate(() -> tick(config.getName()), 0, config.getIntervalMillis(), TimeUnit.MILLISECONDS);
-        log.info("[{}] camera '{}' started: camera=({},{}) course={} halfAngle={} range={}km every {}ms", architecture,
-                config.getName(), config.getCameraLat(), config.getCameraLon(),
-                config.getCourseDeg(), config.getHalfAngleDeg(), config.getMaxRangeKm(), config.getIntervalMillis());
+        log.info("[{}] camera '{}' started: camera=({},{}) course={}{} halfAngle={} range={}km every {}ms", architecture,
+                config.getName(), config.getCameraLat(), config.getCameraLon(), config.getCourseDeg(),
+                config.isDynamic() ? " (dynamic, +" + DYNAMIC_ROTATION_DEG_PER_SEC + "deg/sec)" : "",
+                config.getHalfAngleDeg(), config.getMaxRangeKm(), config.getIntervalMillis());
         return config;
     }
 
@@ -76,16 +79,23 @@ public class CameraFovSubscriptionManager {
             return;
         }
         CameraFovConfig config = state.config;
+        double effectiveCourseDeg = config.getCourseDeg();
+        if (config.isDynamic()) {
+            long elapsedSec = Duration.between(state.startedAt, Instant.now()).getSeconds();
+            effectiveCourseDeg = (config.getCourseDeg() + elapsedSec * DYNAMIC_ROTATION_DEG_PER_SEC) % 360.0;
+        }
+
         Timer.Sample sample = Timer.start();
         Instant queryStartTime = Instant.now();
         List<Track> tracks = queryService.inFieldOfView(config.getCameraLat(), config.getCameraLon(),
-                config.getCourseDeg(), config.getHalfAngleDeg(), config.getMaxRangeKm());
+                effectiveCourseDeg, config.getHalfAngleDeg(), config.getMaxRangeKm());
         Instant queryEndTime = Instant.now();
         sample.stop(meterRegistry.timer("camera_fov_subscription_query_seconds", "camera", cameraName));
 
         CameraFovResultMessage message = new CameraFovResultMessage();
         message.setArchitecture(architecture);
         message.setCamera(config);
+        message.setEffectiveCourseDeg(effectiveCourseDeg);
         message.setQueryStartTime(queryStartTime);
         message.setQueryEndTime(queryEndTime);
         message.setTargetIds(tracks.stream().map(Track::getShipId).toList());
@@ -100,6 +110,7 @@ public class CameraFovSubscriptionManager {
 
     private static final class CameraState {
         final CameraFovConfig config;
+        final Instant startedAt = Instant.now();
         ScheduledExecutorService executor;
 
         CameraState(CameraFovConfig config) {

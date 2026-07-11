@@ -35,6 +35,9 @@ public class CameraFovConfig {
     @Min(10)
     private long intervalMillis = 1000;
 
+    /** If true, the camera's course rotates clockwise 1 deg/sec at query time instead of staying fixed at {@code courseDeg}. */
+    private boolean dynamic = false;
+
     public String getName() {
         return name;
     }
@@ -89,5 +92,13 @@ public class CameraFovConfig {
 
     public void setIntervalMillis(long intervalMillis) {
         this.intervalMillis = intervalMillis;
+    }
+
+    public boolean isDynamic() {
+        return dynamic;
+    }
+
+    public void setDynamic(boolean dynamic) {
+        this.dynamic = dynamic;
     }
 }

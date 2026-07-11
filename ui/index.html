@@ -83,6 +83,7 @@
           <label>Half-angle (deg) <input type="number" step="1" name="halfAngleDeg" value="15" min="0" max="180" /></label>
           <label>Max range (km) <input type="number" step="1" name="maxRangeKm" value="200" min="1" /></label>
           <label>Interval (ms) <input type="number" name="intervalMillis" value="1000" min="10" /></label>
+          <label>Dynamic (rotates 1&deg;/sec clockwise) <input type="checkbox" name="dynamic" /></label>
           <div class="button-row">
             <button type="submit" id="camera-add-btn">Add / Update Camera</button>
             <button type="button" id="camera-cancel-btn">Cancel</button>
@@ -104,6 +105,11 @@
           <div id="benchmark-add-zone-row" class="button-row" hidden>
             <select id="benchmark-add-zone-select"></select>
             <button type="button" id="benchmark-add-zone-btn">+ Add to benchmark</button>
+          </div>
+          <div class="button-row">
+            <button type="button" id="sim-export-btn">Export settings</button>
+            <button type="button" id="sim-import-btn">Import settings</button>
+            <input type="file" id="sim-import-file" accept="application/json" hidden />
           </div>
           <label>Burst duration (sec) <input type="number" name="burstDurationSec" value="40" min="1" /></label>
           <label>Burst interval (sec) <input type="number" name="burstIntervalSec" value="60" min="1" /></label>

@@ -14,6 +14,8 @@ public class CameraFovResultMessage {
 
     private String architecture;
     private CameraFovConfig camera;
+    /** The course actually used for this tick's query - equal to {@code camera.courseDeg} unless the camera is dynamic, in which case it's rotated for elapsed time since the camera was created. */
+    private double effectiveCourseDeg;
     private Instant queryStartTime;
     private Instant queryEndTime;
     private List<String> targetIds;
@@ -33,6 +35,14 @@ public class CameraFovResultMessage {
 
     public void setCamera(CameraFovConfig camera) {
         this.camera = camera;
+    }
+
+    public double getEffectiveCourseDeg() {
+        return effectiveCourseDeg;
+    }
+
+    public void setEffectiveCourseDeg(double effectiveCourseDeg) {
+        this.effectiveCourseDeg = effectiveCourseDeg;
     }
 
     public Instant getQueryStartTime() {
