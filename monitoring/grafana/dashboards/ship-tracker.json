@@ -90,6 +90,41 @@
       "targets": [
         { "expr": "memory_replay_rebuild_duration_ms", "legendFormat": "rebuild duration ms" }
       ]
+    },
+    {
+      "id": 10,
+      "title": "Sector Query Latency: PostGIS (db) vs Grid Index (memory)",
+      "type": "timeseries",
+      "description": "Client-observed end-to-end latency of GET /tracks/in-area against the same sector, repeated on a timer, per architecture.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "targets": [
+        { "expr": "1000 * rate(sector_query_latency_seconds_sum{architecture=\"db\"}[1m]) / rate(sector_query_latency_seconds_count{architecture=\"db\"}[1m])", "legendFormat": "db (PostGIS)" },
+        { "expr": "1000 * rate(sector_query_latency_seconds_sum{architecture=\"memory\"}[1m]) / rate(sector_query_latency_seconds_count{architecture=\"memory\"}[1m])", "legendFormat": "memory (grid index)" }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Sector Query Latency P99 (ms)",
+      "type": "timeseries",
+      "description": "Approximate p99 via max-over-time as a worst-case proxy (no percentile histogram configured).",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
+      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
+      "targets": [
+        { "expr": "1000 * max_over_time(sector_query_latency_seconds_max{architecture=\"db\"}[1m])", "legendFormat": "db (PostGIS) max" },
+        { "expr": "1000 * max_over_time(sector_query_latency_seconds_max{architecture=\"memory\"}[1m])", "legendFormat": "memory (grid index) max" }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Sector Query Result Count (correctness sanity check)",
+      "type": "timeseries",
+      "description": "Both architectures should report the same vessel count for an identical sector at steady state; divergence indicates a correctness bug, not just a speed difference.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
+      "targets": [
+        { "expr": "sector_query_result_count{architecture=\"db\"}", "legendFormat": "db count" },
+        { "expr": "sector_query_result_count{architecture=\"memory\"}", "legendFormat": "memory count" }
+      ]
     }
   ]
 }

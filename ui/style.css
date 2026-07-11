@@ -99,7 +99,7 @@ main {
 }
 
 #sidebar {
-  width: 320px;
+  width: 340px;
   overflow-y: auto;
   padding: 12px;
   background: #f4f4f8;
@@ -138,6 +138,51 @@ main {
   display: block;
   font-size: 12px;
   margin-bottom: 8px;
+}
+
+.hint {
+  font-size: 11px;
+  color: #666;
+  margin: 0 0 8px;
+}
+
+#sector-query-form label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  margin-bottom: 6px;
+  gap: 8px;
+}
+
+#sector-query-form input {
+  width: 130px;
+}
+
+#sector-query-results {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  margin-top: 10px;
+}
+
+#sector-query-results th,
+#sector-query-results td {
+  text-align: right;
+  padding: 3px 4px;
+  border-bottom: 1px solid #eee;
+}
+
+#sector-query-results th:first-child,
+#sector-query-results td:first-child {
+  text-align: left;
+  color: #666;
+}
+
+#sector-query-verdict {
+  margin-top: 8px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .button-row {

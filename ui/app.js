@@ -215,4 +215,96 @@
       // replay-generator not reachable yet; ignore
     }
   }, 2000);
+
+  // --- Sector Query Benchmark: repeatedly query the same sector on both backends ---
+  let sectorRectangle = null;
+
+  function drawSector(minLat, minLon, maxLat, maxLon) {
+    const bounds = [[minLat, minLon], [maxLat, maxLon]];
+    if (!sectorRectangle) {
+      sectorRectangle = L.rectangle(bounds, { color: '#e8b93f', weight: 2, fillOpacity: 0.05, dashArray: '6,4' }).addTo(map);
+    } else {
+      sectorRectangle.setBounds(bounds);
+    }
+  }
+
+  document.getElementById('use-view-btn').addEventListener('click', () => {
+    const b = map.getBounds();
+    const form = document.getElementById('sector-query-form');
+    form.minLat.value = b.getSouth().toFixed(4);
+    form.minLon.value = b.getWest().toFixed(4);
+    form.maxLat.value = b.getNorth().toFixed(4);
+    form.maxLon.value = b.getEast().toFixed(4);
+    drawSector(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+  });
+
+  const sectorForm = document.getElementById('sector-query-form');
+  sectorForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(sectorForm).entries());
+    const body = {
+      name: data.name,
+      minLat: Number(data.minLat),
+      minLon: Number(data.minLon),
+      maxLat: Number(data.maxLat),
+      maxLon: Number(data.maxLon),
+      intervalMillis: Number(data.intervalMillis),
+    };
+    drawSector(body.minLat, body.minLon, body.maxLat, body.maxLon);
+    const res = await fetch(CONFIG.replayGeneratorUrl + '/sector-query/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      document.getElementById('sector-query-verdict').textContent = await res.text();
+    }
+  });
+
+  document.getElementById('sector-stop-btn').addEventListener('click', async () => {
+    await fetch(CONFIG.replayGeneratorUrl + '/sector-query/stop', { method: 'POST' });
+  });
+
+  function setCell(id, value) {
+    document.getElementById(id).textContent = value;
+  }
+
+  setInterval(async () => {
+    try {
+      const res = await fetch(CONFIG.replayGeneratorUrl + '/sector-query/status');
+      const s = await res.json();
+      if (!s.running) {
+        document.getElementById('sector-query-verdict').textContent = 'idle';
+        return;
+      }
+      setCell('sq-db-samples', s.db.samples);
+      setCell('sq-mem-samples', s.memory.samples);
+      setCell('sq-db-avg', s.db.avgLatencyMs.toFixed(2));
+      setCell('sq-mem-avg', s.memory.avgLatencyMs.toFixed(2));
+      setCell('sq-db-last', s.db.lastLatencyMs.toFixed(2));
+      setCell('sq-mem-last', s.memory.lastLatencyMs.toFixed(2));
+      setCell('sq-db-max', s.db.maxLatencyMs.toFixed(2));
+      setCell('sq-mem-max', s.memory.maxLatencyMs.toFixed(2));
+      setCell('sq-db-count', s.db.lastResultCount);
+      setCell('sq-mem-count', s.memory.lastResultCount);
+      setCell('sq-db-errors', s.db.errors);
+      setCell('sq-mem-errors', s.memory.errors);
+
+      const verdictEl = document.getElementById('sector-query-verdict');
+      if (s.db.samples > 3 && s.memory.samples > 3) {
+        const dbAvg = s.db.avgLatencyMs;
+        const memAvg = s.memory.avgLatencyMs;
+        const faster = dbAvg < memAvg ? 'DB' : 'Memory';
+        const ratio = dbAvg < memAvg ? memAvg / dbAvg : dbAvg / memAvg;
+        verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster on average for this sector`;
+        verdictEl.style.color = faster === 'DB' ? '#1f77b4' : '#d62728';
+        if (s.db.lastResultCount !== s.memory.lastResultCount) {
+          verdictEl.textContent += ` (WARNING: result counts differ - ${s.db.lastResultCount} vs ${s.memory.lastResultCount})`;
+          verdictEl.style.color = '#e63946';
+        }
+      }
+    } catch (e) {
+      // replay-generator not reachable yet; ignore
+    }
+  }, 1000);
 })();
