@@ -122,38 +122,6 @@
       "targets": [
         { "expr": "camera_fov_subscription_target_mismatch_count", "legendFormat": "{{camera}}" }
       ]
-    },
-    {
-      "id": 16,
-      "title": "Radar Zones: Query Time (server-side, by service and zone)",
-      "type": "timeseries",
-      "description": "Each backend's own queryEndTime-queryStartTime per active radar zone. Multiple zones can be active at once, distinguished by the 'zone' label.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 48 },
-      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
-      "targets": [
-        { "expr": "1000 * rate(radar_zone_subscription_query_seconds_sum[1m]) / rate(radar_zone_subscription_query_seconds_count[1m])", "legendFormat": "{{application}} / {{zone}}" }
-      ]
-    },
-    {
-      "id": 17,
-      "title": "Radar Zones: Query Start-Time Delta (ms, by zone)",
-      "type": "timeseries",
-      "description": "How far apart db-service's and memory-service's independent scheduled ticks fire, per zone.",
-      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 48 },
-      "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
-      "targets": [
-        { "expr": "radar_zone_subscription_start_time_delta_ms", "legendFormat": "{{zone}}" }
-      ]
-    },
-    {
-      "id": 18,
-      "title": "Radar Zones: Target Set Mismatch (correctness sanity check, by zone)",
-      "type": "timeseries",
-      "description": "Count of shipIds only db or only memory reported inside each radar zone for the same round. Should be ~0.",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 56 },
-      "targets": [
-        { "expr": "radar_zone_subscription_target_mismatch_count", "legendFormat": "{{zone}}" }
-      ]
     }
   ]
 }

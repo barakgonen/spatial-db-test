@@ -144,14 +144,10 @@ services:
     restart: unless-stopped
     environment:
       INTERFACE_SERVICE_URL: http://interface-service:8081
-      DB_SERVICE_URL: http://db-service:8082
-      MEMORY_SERVICE_URL: http://memory-service:8083
     ports:
       - "8085:8085"
     depends_on:
       - interface-service
-      - db-service
-      - memory-service
 
   query-results-manager:
     build: ./query-results-manager

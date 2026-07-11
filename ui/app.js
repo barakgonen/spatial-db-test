@@ -149,7 +149,6 @@
       upsertMarker('memory', JSON.parse(msg.body));
     });
     stompClient.subscribe('/topic/camera-fov-analysis', onCameraFovAnalysis);
-    stompClient.subscribe('/topic/radar-zone-analysis', onRadarZoneAnalysis);
   };
   stompClient.activate();
 
@@ -457,6 +456,76 @@
     cameraAddToggleBtn.hidden = false;
     cameraForm.reset();
   });
+
+  document.getElementById('camera-export-btn').addEventListener('click', async () => {
+    try {
+      const res = await fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription');
+      if (!res.ok) {
+        alert('Failed to export cameras: ' + res.status);
+        return;
+      }
+      const cameraConfigs = await res.json();
+      if (cameraConfigs.length === 0) {
+        alert('No cameras defined - nothing to export.');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(cameraConfigs, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'cameras.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert('Failed to export cameras: ' + err);
+    }
+  });
+
+  const cameraImportBtn = document.getElementById('camera-import-btn');
+  const cameraImportFile = document.getElementById('camera-import-file');
+  cameraImportBtn.addEventListener('click', () => cameraImportFile.click());
+  cameraImportFile.addEventListener('change', async () => {
+    const file = cameraImportFile.files[0];
+    cameraImportFile.value = ''; // allow re-selecting the same file later
+    if (!file) return;
+
+    let cameraConfigs;
+    try {
+      cameraConfigs = JSON.parse(await file.text());
+      if (!Array.isArray(cameraConfigs)) throw new Error('expected a JSON array of cameras');
+    } catch (err) {
+      alert('Failed to read cameras file: ' + err);
+      return;
+    }
+
+    const results = await Promise.allSettled(cameraConfigs.map(async (camera) => {
+      const [dbRes, memRes] = await Promise.all([
+        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+        }),
+        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(camera),
+        }),
+      ]);
+      if (!dbRes.ok || !memRes.ok) throw new Error(`${camera.name || '(unnamed)'}: db=${dbRes.status} memory=${memRes.status}`);
+      return camera;
+    }));
+    const succeeded = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason.message || String(r.reason));
+
+    succeeded.forEach((camera) => {
+      removedCameraNames.delete(camera.name);
+      const entry = drawCameraFov(camera);
+      ensureCameraCard(camera.name, entry.color);
+    });
+
+    if (failed.length > 0) {
+      alert(`Imported ${succeeded.length}/${cameraConfigs.length} camera(s). Failures:\n` + failed.join('\n'));
+    } else {
+      alert(`Imported ${succeeded.length} camera(s).`);
+    }
+  });
+
   map.on('click', (e) => {
     if (placingCamera) {
       cameraForm.cameraLat.value = e.latlng.lat.toFixed(4);
@@ -552,18 +621,17 @@
     })
     .catch(() => { /* db-service not reachable yet; ignore */ });
 
-  // --- Radar Zones: multiple named static coverage annuli, owned by replay-generator (which
-  // also confines vessel generation to them), each independently detected and compared.
+  // --- Radar Zones: multiple named coverage circles, owned by replay-generator. Purely a
+  // traffic-generation confinement (vessels spawn/roam inside the circle) - radar zones do not
+  // query either backend. That comparison lives entirely in Camera FOV.
   const RADAR_COLORS = ['#e63946', '#2a9d8f', '#457b9d', '#f4a261', '#9b5de5', '#00b4d8'];
-  const radarZones = new Map(); // name -> { config, circleMax, circleMin, color }
+  const radarZones = new Map(); // name -> { config, circleMax, color }
   let nextRadarColorIndex = 0;
-  const removedRadarZoneNames = new Set();
 
   function drawRadarZone(config, color) {
     let entry = radarZones.get(config.name);
     if (entry) {
       if (entry.circleMax) map.removeLayer(entry.circleMax);
-      if (entry.circleMin) map.removeLayer(entry.circleMin);
     } else {
       entry = { color: color || RADAR_COLORS[nextRadarColorIndex++ % RADAR_COLORS.length] };
     }
@@ -571,13 +639,6 @@
     entry.circleMax = L.circle([config.centerLat, config.centerLon], {
       radius: config.maxRangeKm * 1000, color: entry.color, weight: 2, fillOpacity: 0.08,
     }).addTo(map).bindTooltip(config.name);
-    if (config.minRangeKm > 0) {
-      entry.circleMin = L.circle([config.centerLat, config.centerLon], {
-        radius: config.minRangeKm * 1000, color: entry.color, weight: 1, dashArray: '3,3', fillOpacity: 0,
-      }).addTo(map);
-    } else {
-      entry.circleMin = null;
-    }
     radarZones.set(config.name, entry);
     return entry;
   }
@@ -586,7 +647,6 @@
     const entry = radarZones.get(name);
     if (!entry) return;
     if (entry.circleMax) map.removeLayer(entry.circleMax);
-    if (entry.circleMin) map.removeLayer(entry.circleMin);
     radarZones.delete(name);
   }
 
@@ -594,33 +654,30 @@
     return 'radar-zone-card-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
   }
 
-  function ensureZoneCard(name, color) {
+  function ensureZoneCard(name, color, config) {
     const id = zoneCardId(name);
     let card = document.getElementById(id);
-    if (card) return card;
-    card = document.createElement('div');
-    card.className = 'entity-card';
-    card.id = id;
-    card.dataset.zoneName = name;
-    card.innerHTML = `
-      <div class="entity-card-header">
-        <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
-        <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name}</strong>
-        <button type="button" class="remove-entity-btn" title="Remove radar zone" aria-label="Remove radar zone">&#128465;</button>
-      </div>
-      <div class="entity-card-body collapsed">
-        <table>
-          <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
-          <tbody>
-            <tr><td>query time (ms)</td><td class="rz-db-time">-</td><td class="rz-mem-time">-</td></tr>
-            <tr><td>target count</td><td class="rz-db-count">-</td><td class="rz-mem-count">-</td></tr>
-          </tbody>
-        </table>
-        <div>start delta: <span class="rz-start-delta">-</span> ms | common: <span class="rz-common">-</span> | only db: <span class="rz-only-db">-</span> | only mem: <span class="rz-only-mem">-</span></div>
-        <div class="entity-verdict">waiting for first comparison...</div>
-      </div>
-    `;
-    document.getElementById('radar-zone-list').appendChild(card);
+    if (!card) {
+      card = document.createElement('div');
+      card.className = 'entity-card';
+      card.id = id;
+      card.dataset.zoneName = name;
+      card.innerHTML = `
+        <div class="entity-card-header">
+          <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
+          <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name}</strong>
+          <button type="button" class="remove-entity-btn" title="Remove radar zone" aria-label="Remove radar zone">&#128465;</button>
+        </div>
+        <div class="entity-card-body collapsed">
+          <div class="rz-summary">-</div>
+        </div>
+      `;
+      document.getElementById('radar-zone-list').appendChild(card);
+    }
+    if (config) {
+      card.querySelector('.rz-summary').textContent =
+        `Center: (${config.centerLat.toFixed(4)}, ${config.centerLon.toFixed(4)})  |  Max range: ${config.maxRangeKm} km`;
+    }
     return card;
   }
 
@@ -635,17 +692,14 @@
     }
     if (!e.target.classList.contains('remove-entity-btn')) return;
     const name = card.dataset.zoneName;
-    removedRadarZoneNames.add(name);
     let res;
     try {
       res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones/' + encodeURIComponent(name), { method: 'DELETE' });
     } catch (err) {
-      removedRadarZoneNames.delete(name);
       alert('Failed to remove radar zone: ' + err);
       return;
     }
     if (!res.ok) {
-      removedRadarZoneNames.delete(name);
       alert('Failed to remove radar zone: ' + res.status);
       return;
     }
@@ -676,6 +730,71 @@
     radarAddToggleBtn.hidden = false;
     radarForm.reset();
   });
+
+  document.getElementById('radar-export-btn').addEventListener('click', async () => {
+    try {
+      const res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones');
+      if (!res.ok) {
+        alert('Failed to export radar zones: ' + res.status);
+        return;
+      }
+      const zones = await res.json();
+      if (zones.length === 0) {
+        alert('No radar zones defined - nothing to export.');
+        return;
+      }
+      const blob = new Blob([JSON.stringify(zones, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'radar-zones.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert('Failed to export radar zones: ' + err);
+    }
+  });
+
+  const radarImportBtn = document.getElementById('radar-import-btn');
+  const radarImportFile = document.getElementById('radar-import-file');
+  radarImportBtn.addEventListener('click', () => radarImportFile.click());
+  radarImportFile.addEventListener('change', async () => {
+    const file = radarImportFile.files[0];
+    radarImportFile.value = ''; // allow re-selecting the same file later
+    if (!file) return;
+
+    let zones;
+    try {
+      zones = JSON.parse(await file.text());
+      if (!Array.isArray(zones)) throw new Error('expected a JSON array of radar zones');
+    } catch (err) {
+      alert('Failed to read radar zones file: ' + err);
+      return;
+    }
+
+    const results = await Promise.allSettled(zones.map(async (zone) => {
+      const res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(zone),
+      });
+      if (!res.ok) throw new Error(`${zone.name || '(unnamed)'}: HTTP ${res.status}`);
+      return res.json();
+    }));
+    const succeeded = results.filter((r) => r.status === 'fulfilled').map((r) => r.value);
+    const failed = results.filter((r) => r.status === 'rejected').map((r) => r.reason.message || String(r.reason));
+
+    succeeded.forEach((saved) => {
+      const entry = drawRadarZone(saved);
+      ensureZoneCard(saved.name, entry.color, saved);
+    });
+    renderBenchmarkZoneRows();
+
+    if (failed.length > 0) {
+      alert(`Imported ${succeeded.length}/${zones.length} radar zone(s). Failures:\n` + failed.join('\n'));
+    } else {
+      alert(`Imported ${succeeded.length} radar zone(s).`);
+    }
+  });
+
   radarForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(radarForm).entries());
@@ -683,9 +802,7 @@
       name: data.name,
       centerLat: Number(data.centerLat),
       centerLon: Number(data.centerLon),
-      minRangeKm: Number(data.minRangeKm),
       maxRangeKm: Number(data.maxRangeKm),
-      intervalMillis: Number(data.intervalMillis),
     };
     try {
       const res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones', {
@@ -695,9 +812,8 @@
         alert('Failed to add radar zone: ' + res.status);
         return;
       }
-      removedRadarZoneNames.delete(config.name);
       const entry = drawRadarZone(config);
-      ensureZoneCard(config.name, entry.color);
+      ensureZoneCard(config.name, entry.color, config);
       renderBenchmarkZoneRows();
       radarForm.hidden = true;
       radarAddToggleBtn.hidden = false;
@@ -706,45 +822,13 @@
     }
   });
 
-  function onRadarZoneAnalysis(msg) {
-    const a = JSON.parse(msg.body);
-    if (removedRadarZoneNames.has(a.zoneName)) return; // stray message for a zone we just removed
-    const card = ensureZoneCard(a.zoneName, radarZones.get(a.zoneName) && radarZones.get(a.zoneName).color);
-
-    if (!a.db || !a.memory) {
-      card.querySelector('.entity-verdict').textContent = 'waiting for both sides to report in...';
-      card.querySelector('.entity-verdict').style.color = '#555';
-      return;
-    }
-
-    card.querySelector('.rz-db-time').textContent = a.dbQueryTimeMs;
-    card.querySelector('.rz-mem-time').textContent = a.memoryQueryTimeMs;
-    card.querySelector('.rz-db-count').textContent = a.db.targetCount;
-    card.querySelector('.rz-mem-count').textContent = a.memory.targetCount;
-    card.querySelector('.rz-start-delta').textContent = a.startTimeDeltaMs;
-    card.querySelector('.rz-common').textContent = a.commonCount;
-    card.querySelector('.rz-only-db').textContent = a.onlyInDb.length;
-    card.querySelector('.rz-only-mem').textContent = a.onlyInMemory.length;
-
-    const faster = a.dbQueryTimeMs < a.memoryQueryTimeMs ? 'DB' : 'Memory';
-    // Floor at 0.5ms: both sides often round to 0ms for fast in-memory-scale queries,
-    // and dividing by a near-zero value produces meaningless "50000x faster" ratios.
-    const dbT = Math.max(a.dbQueryTimeMs, 0.5);
-    const memT = Math.max(a.memoryQueryTimeMs, 0.5);
-    const ratio = a.dbQueryTimeMs < a.memoryQueryTimeMs ? memT / dbT : dbT / memT;
-    const verdictEl = card.querySelector('.entity-verdict');
-    verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster - `
-      + (a.matched ? 'target sets match' : `MISMATCH: ${a.onlyInDb.length} only in db, ${a.onlyInMemory.length} only in memory`);
-    verdictEl.style.color = a.matched ? (faster === 'DB' ? '#1f77b4' : '#d62728') : '#e63946';
-  }
-
   // Pick up any zones already defined (e.g. from before a page reload).
   fetch(CONFIG.replayGeneratorUrl + '/radar-zones')
     .then((res) => res.json())
     .then((configs) => {
       configs.forEach((config) => {
         const entry = drawRadarZone(config);
-        ensureZoneCard(config.name, entry.color);
+        ensureZoneCard(config.name, entry.color, config);
       });
       renderBenchmarkZoneRows();
     })

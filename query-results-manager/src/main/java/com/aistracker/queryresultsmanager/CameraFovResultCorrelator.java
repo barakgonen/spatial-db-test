@@ -22,10 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Unlike {@link QueryResultCorrelator} (a single global latest-db/latest-memory slot), multiple
- * cameras can be active at once, so correlation is keyed by camera name - mirrors
- * {@link RadarZoneResultCorrelator}. Each camera gets its own latest-per-architecture slot and
- * its own analysis, computed and published independently as soon as either side reports in.
+ * Multiple cameras can be active at once, so correlation is keyed by camera name: each camera
+ * gets its own latest-per-architecture slot and its own analysis, computed and published
+ * independently as soon as either side reports in.
  */
 @Component
 public class CameraFovResultCorrelator {

@@ -19,10 +19,13 @@ The concrete question this platform is built to answer: **for AIS-style
 vessel tracking, is a geospatial database or a custom in-memory index the
 better choice** — on throughput, query latency, correctness, and recovery
 behavior? It ships two built-in benchmark tools to generate evidence rather
-than opinions: a synthetic traffic generator, and native recurring query
-subscriptions (camera field-of-view cones, radar coverage zones) that run
-*inside* both backends and compare their independent results (see
-[Benchmark tools](#benchmark-tools)).
+than opinions: a synthetic traffic generator (vessels confined to named
+radar zones, purely a geometry concern), and a native recurring camera
+field-of-view query subscription that runs *inside* both backends and
+compares their independent results (see [Benchmark tools](#benchmark-tools)).
+Radar zones themselves never query either backend - they only shape where
+traffic is generated; cameras are the sole mechanism for the DB-vs-memory
+query comparison, which is the actual purpose of this project.
 
 ## Architecture
 
@@ -51,16 +54,7 @@ graph LR
     WS -->|"STOMP /topic/camera-fov-analysis"| UI
 
     UI -->|"POST /radar-zones"| RG
-    RG -->|confines spawn/roam to zone circle| RG
-    RG -->|forward POST /radar-zones| DB
-    RG -->|forward POST /radar-zones| MEM
-    DB -->|produce RadarZoneResultMessage, per zone| K10[("Kafka<br/>radar-zone-results-db")]
-    MEM -->|produce RadarZoneResultMessage, per zone| K11[("Kafka<br/>radar-zone-results-memory")]
-    K10 --> QRM
-    K11 --> QRM
-    QRM -->|produce RadarZoneAnalysis, per zone| K12[("Kafka<br/>radar-zone-analysis")]
-    K12 --> WS
-    WS -->|"STOMP /topic/radar-zone-analysis"| UI
+    RG -->|confines vessel spawn/roam to zone circle - no query, geometry only| RG
 
     Prom[Prometheus] -.scrape /actuator/prometheus.-> IS
     Prom -.-> DB
@@ -75,13 +69,13 @@ graph LR
 
 | Module | Role |
 |---|---|
-| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` (identical REST APIs including `/tracks/in-fov` and `/tracks/in-radar-zone`), and two parallel recurring-subscription building blocks shared by both architectures: camera field-of-view (`CameraFovSubscriptionManager`) and radar zones (`RadarZoneSubscriptionManager`) - both hold a *map* of independently-scheduled named entries, so multiple cameras or radars can run concurrently |
+| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` (identical REST APIs including `/tracks/in-fov` and `/tracks/in-radar-zone`), the camera field-of-view recurring-subscription building block (`CameraFovSubscriptionManager` - a *map* of independently-scheduled named cameras, shared by both architectures, the sole DB-vs-memory query comparison mechanism), and `RadarZoneConfig` (pure geometry - name/center/maxRangeKm, no query behavior, used only by `replay-generator` to confine traffic generation) |
 | `interface-service` | Ingests observations over REST, validates, normalizes, publishes to Kafka |
-| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->`/`ST_Azimuth`; runs its own recurring camera-FOV and (multiple concurrent) radar-zone subscriptions against PostGIS |
-| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index (bearing calc via a standard great-circle formula); runs its own recurring camera-FOV and radar-zone subscriptions against the grid index |
-| `websocket-gateway` | Bridges Kafka → UI: consumes `track-updates-*`, `camera-fov-analysis`, and `radar-zone-analysis`, pushes to the UI over STOMP/WebSocket. This bridge is identical regardless of which Kafka topic is behind it |
-| `replay-generator` | Synthetic vessel traffic generator; REST control API. Also owns radar zone definitions (`/radar-zones`) - confines new vessel spawn/roam to a zone's circle and forwards the same config to db-service/memory-service so their detection queries start in lockstep |
-| `query-results-manager` | Consumes both architectures' raw camera-FOV- and radar-zone-query result streams, correlates the latest pair per query type (per *camera/zone name*, since several can be active at once), computes query time / start-time drift / target-set diff, publishes the comparison |
+| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->`/`ST_Azimuth`; runs its own recurring camera-FOV subscriptions against PostGIS |
+| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index (bearing calc via a standard great-circle formula); runs its own recurring camera-FOV subscriptions against the grid index |
+| `websocket-gateway` | Bridges Kafka → UI: consumes `track-updates-*` and `camera-fov-analysis`, pushes to the UI over STOMP/WebSocket. This bridge is identical regardless of which Kafka topic is behind it |
+| `replay-generator` | Synthetic vessel traffic generator; REST control API. Also owns radar zone definitions (`/radar-zones`) - pure geometry that confines new vessel spawn/roam to a zone's circle; zones never query db-service/memory-service |
+| `query-results-manager` | Consumes both architectures' raw camera-FOV-query result streams, correlates the latest pair per camera name (since several can be active at once), computes query time / start-time drift / target-set diff, publishes the comparison |
 | `ui` | Static Leaflet + STOMP.js frontend (nginx), no build step |
 | `monitoring/` | Prometheus scrape config + Grafana provisioning/dashboard |
 
@@ -95,9 +89,6 @@ graph LR
 | `camera-fov-results-db` | db-service | query-results-manager | camera name |
 | `camera-fov-results-memory` | memory-service | query-results-manager | camera name |
 | `camera-fov-analysis` | query-results-manager | websocket-gateway | camera name |
-| `radar-zone-results-db` | db-service | query-results-manager | zone name |
-| `radar-zone-results-memory` | memory-service | query-results-manager | zone name |
-| `radar-zone-analysis` | query-results-manager | websocket-gateway | zone name |
 
 ### REST API (identical on `db-service` and `memory-service`)
 
@@ -113,10 +104,6 @@ GET  /tracks/in-radar-zone?centerLat=&centerLon=&minRangeKm=&maxRangeKm=
 POST   /camera-fov-subscription   {name, cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm, intervalMillis}
 DELETE /camera-fov-subscription/{name}
 GET    /camera-fov-subscription
-
-POST   /radar-zones               {name, centerLat, centerLon, minRangeKm, maxRangeKm, intervalMillis}
-DELETE /radar-zones/{name}
-GET    /radar-zones
 ```
 
 `/tracks/in-fov` answers "what's currently in this camera's field of view":
@@ -130,15 +117,17 @@ target sets across a live 80-vessel test.
 
 `/tracks/in-radar-zone` answers "what's currently in this radar's coverage":
 targets between `minRangeKm` (near-field blind zone, 0 for none) and
-`maxRangeKm` of `(centerLat, centerLon)`, in every direction.
+`maxRangeKm` of `(centerLat, centerLon)`, in every direction. This is a
+one-shot geo query, unrelated to the `/radar-zones` traffic-generation API
+below - db-service and memory-service don't know about named radar zones.
 
-Both `/camera-fov-subscription` and `/radar-zones` are multi-valued: each
-named camera/zone is independently scheduled, so several can run
-concurrently. The two differ in who owns them: cameras are defined directly
-on `db-service`/`memory-service` from the UI; `replay-generator`'s own
-`/radar-zones` (same request shape as the backends') is the one that also
-confines vessel generation and forwards the config to both backends — see
-[Benchmark tools](#benchmark-tools).
+`/camera-fov-subscription` is multi-valued: each named camera is
+independently scheduled on both `db-service` and `memory-service`, so
+several can run concurrently, each producing its own live DB-vs-memory
+comparison. This is the platform's only recurring query subscription -
+`replay-generator`'s separate `/radar-zones` API (see
+[Benchmark tools](#benchmark-tools)) is pure traffic-generation geometry
+with no query behavior at all.
 
 ## Running it
 
@@ -219,11 +208,12 @@ native recurring capability of each backend rather than an external poller:
 the UI sends a camera config directly to both `db-service` and
 `memory-service`; each queries its **own** storage on its **own** schedule
 for that camera's angular cone (bearing ± half-angle, within a max range)
-and publishes a `CameraFovResultMessage` to its own Kafka topic. Multi-valued
-like Radar Zones - any number of named cameras can run concurrently, each
-independently scheduled and independently compared. A camera "moves" by
-re-POSTing its name with new coordinates, which replaces just that camera's
-schedule.
+and publishes a `CameraFovResultMessage` to its own Kafka topic. Any number
+of named cameras can run concurrently, each independently scheduled and
+independently compared - this is the platform's only recurring query
+subscription; radar zones (below) are traffic-generation geometry only. A
+camera "moves" by re-POSTing its name with new coordinates, which replaces
+just that camera's schedule.
 
 ```mermaid
 sequenceDiagram
@@ -265,46 +255,30 @@ sequenceDiagram
     WS->>U: STOMP /topic/camera-fov-analysis (routed to the matching camera's UI card by name)
 ```
 
-### 3. Radar Zones — multiple concurrent zones, traffic generated inside them
+### 3. Radar Zones — traffic-generation geometry, no query behavior
 
-Same per-name multi-subscription pattern as Camera FOV, but `replay-generator`
-owns the zone definitions instead of the UI talking to the backends directly,
-because defining a zone also shapes where vessels are generated. Correlation
-in `query-results-manager` is keyed by zone name, same as Camera FOV.
+Deliberately the simplest recurring concept in the platform: a radar zone is
+just a name and a coverage circle. It never talks to `db-service` or
+`memory-service` at all - `replay-generator` is the only consumer, using it
+purely to decide where a benchmark's vessels are allowed to spawn and roam.
+The DB-vs-memory query comparison is entirely Camera FOV's responsibility
+(diagram 2 above).
 
 ```mermaid
 sequenceDiagram
     participant U as User (UI)
     participant RG as replay-generator
-    participant DB as db-service
-    participant MEM as memory-service
-    participant QRM as query-results-manager
-    participant WS as websocket-gateway
+    participant IS as interface-service
 
-    U->>RG: POST /radar-zones {name, centerLat, centerLon, minRangeKm, maxRangeKm, intervalMillis}
-    RG->>RG: RadarZoneRegistry.upsert(zone) - new vessels now spawn/roam inside this circle
-    RG->>DB: forward POST /radar-zones {same config}
-    RG->>MEM: forward POST /radar-zones {same config}
+    U->>RG: POST /radar-zones {name, centerLat, centerLon, maxRangeKm}
+    RG->>RG: RadarZoneRegistry.upsert(zone) - pure geometry, no query, no schedule
 
-    Note over DB,MEM: each zone independently scheduled - multiple zones run concurrently, un-affected by each other
-
-    par DB: recurring query for this zone
-        loop every intervalMillis
-            DB->>DB: ST_DWithin(max) AND NOT ST_DWithin(min)
-            DB->>DB: publish RadarZoneResultMessage(zone=name) to radar-zone-results-db
-        end
-    and Memory: recurring query for this zone
-        loop every intervalMillis
-            MEM->>MEM: shipIdsNear(max) -> exact min/max distance filter
-            MEM->>MEM: publish RadarZoneResultMessage(zone=name) to radar-zone-results-memory
-        end
+    U->>RG: POST /benchmarks/start {radarZoneWorkloads: [{zoneName, vesselCount, updateRatePerSecPerVessel}, ...]}
+    RG->>RG: spawn vesselCount VesselSimulators per zone,<br/>uniformly within its circle (sqrt(random) radius sampling)
+    loop every zone's own tick period, during burst windows
+        RG->>RG: advance each vessel, steer back toward<br/>center on reaching the zone's maxRangeKm
+        RG->>IS: POST /observations (batch) - see diagram 1 for what happens next
     end
-
-    DB-->>QRM: consume, keyed by zone name
-    MEM-->>QRM: consume, keyed by zone name
-    QRM->>QRM: per-zone: dbQueryTimeMs, memoryQueryTimeMs,<br/>startTimeDeltaMs, onlyInDb, onlyInMemory, matched
-    QRM->>WS: publish RadarZoneAnalysis(zone=name) via radar-zone-analysis
-    WS->>U: STOMP /topic/radar-zone-analysis (routed to the matching zone's UI card by zone name)
 ```
 
 ### 4. Recovery behavior — durability vs. replay
@@ -339,23 +313,59 @@ sequenceDiagram
 
 ## Benchmark tools
 
+### Radar Zones
+
+Owned entirely by `replay-generator`, and deliberately dumb: a name and a
+coverage circle, nothing else. No query interval, no DB/memory comparison -
+radar zones exist purely to tell the traffic generator where vessels are
+allowed to spawn and roam. Define as many as you like.
+
+```bash
+curl -X POST http://localhost:8085/radar-zones -H 'Content-Type: application/json' -d '{
+  "name": "radar-north", "centerLat": 42.0, "centerLon": 16.0, "maxRangeKm": 150
+}'
+curl -X POST http://localhost:8085/radar-zones -H 'Content-Type: application/json' -d '{
+  "name": "radar-south", "centerLat": 37.0, "centerLon": 13.0, "maxRangeKm": 120
+}'
+curl http://localhost:8085/radar-zones               # list active zones
+curl -X DELETE http://localhost:8085/radar-zones/radar-north
+```
+
+### Camera FOV Subscription
+
+This is the platform's actual DB-vs-memory comparison mechanism - an
+angular-cone query, run independently on both backends, on a live recurring
+schedule. Define as many cameras as you like. A camera "moves" by re-POSTing
+its name with new coordinates, replacing just that camera's schedule.
+
+```bash
+curl -X POST http://localhost:8082/camera-fov-subscription -H 'Content-Type: application/json' -d '{
+  "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
+  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
+}'
+curl -X POST http://localhost:8083/camera-fov-subscription -H 'Content-Type: application/json' -d '{
+  "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
+  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
+}'
+curl http://localhost:8082/camera-fov-subscription              # list active cameras
+curl -X DELETE http://localhost:8082/camera-fov-subscription/camera-alpha
+curl -X DELETE http://localhost:8083/camera-fov-subscription/camera-alpha
+
+curl http://localhost:8086/analysis/camera-fov/status   # {cameraName: CameraFovAnalysis, ...}
+```
+
 ### Vessel traffic generator
 
 Controlled via `replay-generator`'s REST API. Simulates vessels moving
 (dead-reckoning + heading jitter), posting to `interface-service` in
-configurable bursts. Each currently-defined radar zone (see
-[Radar Zones](#radar-zones) below) gets its own vessel count and reporting
-rate in `radarZoneWorkloads` — a zone's vessels are generated confined to
-its circle, and each zone's group ticks on its own independent schedule, so
-different radars can be exercised at different rates in the same run. At
-least one radar zone must exist first; referencing an unknown zone name
-returns 400.
+configurable bursts. Each radar zone defined above gets its own vessel count
+and reporting rate in `radarZoneWorkloads` — a zone's vessels are generated
+confined to its circle, and each zone's group ticks on its own independent
+schedule, so different radars can be exercised at different rates in the
+same run. At least one radar zone must exist first; referencing an unknown
+zone name returns 400.
 
 ```bash
-curl -X POST http://localhost:8085/radar-zones -H 'Content-Type: application/json' -d '{
-  "name": "radar-north", "centerLat": 42.0, "centerLon": 16.0,
-  "minRangeKm": 0, "maxRangeKm": 150, "intervalMillis": 1000
-}'
 curl -X POST http://localhost:8085/benchmarks/start -H 'Content-Type: application/json' -d '{
   "name": "test1",
   "radarZoneWorkloads": [
@@ -374,53 +384,6 @@ curl http://localhost:8085/benchmarks/status
 `inBurst`, and a per-zone `zones` breakdown — this is what drives the UI's
 progress bar, polled every 2s.
 
-### Camera FOV Subscription
-
-Same idea, angular-cone query shape, multi-valued like Radar Zones — define
-as many cameras as you like. A camera "moves" by re-POSTing its name with
-new coordinates, replacing just that camera's schedule.
-
-```bash
-curl -X POST http://localhost:8082/camera-fov-subscription -H 'Content-Type: application/json' -d '{
-  "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
-  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
-}'
-curl -X POST http://localhost:8083/camera-fov-subscription -H 'Content-Type: application/json' -d '{
-  "name": "camera-alpha", "cameraLat": 38.5, "cameraLon": 15.0,
-  "courseDeg": 0, "halfAngleDeg": 15, "maxRangeKm": 200, "intervalMillis": 1000
-}'
-curl http://localhost:8082/camera-fov-subscription              # list active cameras
-curl -X DELETE http://localhost:8082/camera-fov-subscription/camera-alpha
-curl -X DELETE http://localhost:8083/camera-fov-subscription/camera-alpha
-
-curl http://localhost:8086/analysis/camera-fov/status   # {cameraName: CameraFovAnalysis, ...}
-```
-
-### Radar Zones
-
-Multi-valued and owned by `replay-generator` — this is the one that also
-shapes traffic generation. Define as many as you like; each is
-independently detected and compared.
-
-```bash
-curl -X POST http://localhost:8085/radar-zones -H 'Content-Type: application/json' -d '{
-  "name": "radar-north", "centerLat": 42.0, "centerLon": 16.0,
-  "minRangeKm": 0, "maxRangeKm": 150, "intervalMillis": 1000
-}'
-curl -X POST http://localhost:8085/radar-zones -H 'Content-Type: application/json' -d '{
-  "name": "radar-south", "centerLat": 37.0, "centerLon": 13.0,
-  "minRangeKm": 10, "maxRangeKm": 120, "intervalMillis": 1000
-}'
-curl http://localhost:8085/radar-zones               # list active zones
-curl -X DELETE http://localhost:8085/radar-zones/radar-north
-
-curl http://localhost:8086/analysis/radar-zones/status   # {zoneName: RadarZoneAnalysis, ...}
-```
-
-Once one or more zones exist, reference them by name in a benchmark's
-`radarZoneWorkloads` to give each its own vessel count and reporting rate —
-see [Vessel traffic generator](#vessel-traffic-generator) above.
-
 ## UI features (http://localhost:8080)
 
 - Live map (Leaflet) with both architectures' vessels shown simultaneously
@@ -434,15 +397,23 @@ see [Vessel traffic generator](#vessel-traffic-generator) above.
   needed to set up and run a benchmark:
   - *Radar Zones*: define any number of named zones (type coordinates or
     click "Click map to place radar", form collapsed behind a "+ Add Radar
-    Zone" button), each drawn as its own colored coverage circle (plus a
-    dashed inner ring if it has a min range); each zone is a collapsible
-    card with a live DB-vs-Memory comparison and a trash-can icon to remove it
+    Zone" button), each drawn as its own colored coverage circle; each zone
+    is a collapsible card showing its center/range and a trash-can icon to
+    remove it. Pure traffic-generation geometry - no query, no comparison.
+    "Export zones" downloads the current `GET /radar-zones` list as JSON;
+    "Import zones" re-POSTs each entry from a chosen JSON file (upsert
+    semantics, so it can also be used to bulk-update existing zones) -
+    both go straight through the same `/radar-zones` API, no dedicated
+    export/import endpoints needed
   - *Cameras*: define any number of named cameras (type coordinates or
     click "Click map to place camera", form collapsed behind a "+ Add
     Camera" button), each drawn as its own colored FOV cone (polygon) plus
     a camera marker; each camera is a collapsible card with a live
     DB-vs-Memory comparison (query time, target counts,
-    common/only-in-db/only-in-memory) and a trash-can icon to remove it
+    common/only-in-db/only-in-memory) and a trash-can icon to remove it.
+    "Export cameras" / "Import cameras" mirror the Radar Zones ones, except
+    import POSTs each camera to *both* `db-service` and `memory-service`
+    (matching the add-form's own dual-POST behavior)
   - *Simulation Settings*: one vessel-count + reporting-rate row per radar
     zone (every defined zone is included by default); a trash icon on a row
     excludes that zone from *this* run without deleting the zone itself,
@@ -459,13 +430,13 @@ Every service exposes `/actuator/prometheus`; Prometheus scrapes all six
 Java services every 5s. The provisioned Grafana dashboard ("Ship Tracker
 Benchmark Platform") includes: ingest throughput, websocket message rate,
 per-service CPU/heap, `getById`/`inRadius` query latency, connected clients,
-memory-architecture cache/index size and rebuild duration, and two sets of
-three panels (query time by service, query start-time delta between the two
-independent schedules, target-set mismatch count) — one set each for the
-Camera FOV Subscription and Radar Zones, both broken out by camera/zone name
-(a `camera`/`zone` Prometheus tag), since several can be active at once.
-Mismatch count should be ~0 throughout; nonzero is a real correctness
-signal, not just a speed difference.
+memory-architecture cache/index size and rebuild duration, and three panels
+for the Camera FOV Subscription (query time by service, query start-time
+delta between the two independent schedules, target-set mismatch count),
+broken out by camera name (a `camera` Prometheus tag), since several can be
+active at once. Mismatch count should be ~0 throughout; nonzero is a real
+correctness signal, not just a speed difference. Radar zones don't appear
+here - they don't query either backend, so there's nothing to measure.
 
 ## Known v1 scope simplifications
 

@@ -8,12 +8,6 @@ spring:
 interface-service:
   base-url: ${INTERFACE_SERVICE_URL:http://localhost:8081}
 
-db-service:
-  base-url: ${DB_SERVICE_URL:http://localhost:8082}
-
-memory-service:
-  base-url: ${MEMORY_SERVICE_URL:http://localhost:8083}
-
 management:
   endpoints:
     web:

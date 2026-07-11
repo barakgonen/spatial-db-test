@@ -17,24 +17,20 @@ import java.util.List;
 public class RadarZoneController {
 
     private final RadarZoneRegistry registry;
-    private final RadarZoneForwarder forwarder;
 
-    public RadarZoneController(RadarZoneRegistry registry, RadarZoneForwarder forwarder) {
+    public RadarZoneController(RadarZoneRegistry registry) {
         this.registry = registry;
-        this.forwarder = forwarder;
     }
 
     @PostMapping
     public RadarZoneConfig upsert(@Valid @RequestBody RadarZoneConfig config) {
         registry.upsert(config);
-        forwarder.upsert(config);
         return config;
     }
 
     @DeleteMapping("/{name}")
     public void remove(@PathVariable String name) {
         registry.remove(name);
-        forwarder.remove(name);
     }
 
     @GetMapping

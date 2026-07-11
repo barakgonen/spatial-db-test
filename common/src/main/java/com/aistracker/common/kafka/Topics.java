@@ -10,10 +10,6 @@ public final class Topics {
     public static final String CAMERA_FOV_RESULTS_MEMORY = "camera-fov-results-memory";
     public static final String CAMERA_FOV_ANALYSIS = "camera-fov-analysis";
 
-    public static final String RADAR_ZONE_RESULTS_DB = "radar-zone-results-db";
-    public static final String RADAR_ZONE_RESULTS_MEMORY = "radar-zone-results-memory";
-    public static final String RADAR_ZONE_ANALYSIS = "radar-zone-analysis";
-
     private Topics() {
     }
 }
