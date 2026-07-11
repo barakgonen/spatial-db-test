@@ -24,6 +24,7 @@
     <module>memory-service</module>
     <module>websocket-gateway</module>
     <module>replay-generator</module>
+    <module>query-results-manager</module>
   </modules>
 
   <properties>

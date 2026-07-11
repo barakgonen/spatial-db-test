@@ -17,16 +17,17 @@ for the original design spec this implements.
 
 The concrete question this platform is built to answer: **for AIS-style
 vessel tracking, is a geospatial database or a custom in-memory index the
-better choice** — on throughput, query latency, and recovery behavior? It
-ships two built-in benchmark tools to generate evidence rather than opinions:
-a synthetic traffic generator and a repeating sector-query comparator (see
-[Benchmark tools](#benchmark-tools)).
+better choice** — on throughput, query latency, correctness, and recovery
+behavior? It ships two built-in benchmark tools to generate evidence rather
+than opinions: a synthetic traffic generator, and a native recurring
+sector-query subscription that runs *inside* both backends and compares
+their independent results (see [Benchmark tools](#benchmark-tools)).
 
 ## Architecture
 
 ```mermaid
 graph LR
-    RG["replay-generator<br/>(traffic + sector-query benchmarks)"] -->|"POST /observations"| IS[interface-service]
+    RG["replay-generator<br/>(traffic generator)"] -->|"POST /observations"| IS[interface-service]
     IS -->|produce| K1[("Kafka<br/>track-observations")]
     K1 --> DB[db-service]
     K1 --> MEM[memory-service]
@@ -37,13 +38,23 @@ graph LR
     K2 --> WS[websocket-gateway]
     K3 --> WS
     WS -->|STOMP| UI[Browser UI]
-    RG -->|"GET /tracks/in-area"| DB
-    RG -->|"GET /tracks/in-area"| MEM
+
+    UI -->|"POST /sector-subscription"| DB
+    UI -->|"POST /sector-subscription"| MEM
+    DB -->|produce QueryResultMessage| K4[("Kafka<br/>sector-query-results-db")]
+    MEM -->|produce QueryResultMessage| K5[("Kafka<br/>sector-query-results-memory")]
+    K4 --> QRM[query-results-manager]
+    K5 --> QRM
+    QRM -->|produce SectorQueryAnalysis| K6[("Kafka<br/>sector-query-analysis")]
+    K6 --> WS
+    WS -->|"STOMP /topic/sector-analysis"| UI
+
     Prom[Prometheus] -.scrape /actuator/prometheus.-> IS
     Prom -.-> DB
     Prom -.-> MEM
     Prom -.-> WS
     Prom -.-> RG
+    Prom -.-> QRM
     Graf[Grafana] --> Prom
 ```
 
@@ -51,12 +62,13 @@ graph LR
 
 | Module | Role |
 |---|---|
-| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` — the mechanism that keeps both architectures' REST APIs byte-identical |
+| `common` | Shared `TrackObservation`/`Track` models, Kafka topic constants, `TrackQueryService` interface + `AbstractTrackController` (identical REST APIs), and the sector-subscription building blocks (`SectorSubscriptionManager`, `AbstractSectorSubscriptionController`, `QueryResultMessage`, `SectorQueryAnalysis`) shared by both architectures |
 | `interface-service` | Ingests observations over REST, validates, normalizes, publishes to Kafka |
-| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->` |
-| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index |
-| `websocket-gateway` | Consumes both `track-updates-*` topics, pushes live updates to the UI over STOMP/WebSocket |
-| `replay-generator` | Synthetic vessel traffic generator + the sector-query latency benchmark; REST control API for both |
+| `db-service` | Architecture A: Kafka consumer → Postgres/PostGIS + Redis + history; serves geo queries via `ST_Within`/`ST_DWithin`/KNN `<->`; runs its own recurring sector subscription against PostGIS |
+| `memory-service` | Architecture B: Kafka consumer with always-replay-on-restart, `ConcurrentHashMap` + hand-rolled grid spatial index; runs its own recurring sector subscription against the grid index |
+| `websocket-gateway` | Bridges Kafka → UI: consumes `track-updates-*` and `sector-query-analysis`, pushes to the UI over STOMP/WebSocket. This bridge is identical regardless of which Kafka topic is behind it |
+| `replay-generator` | Synthetic vessel traffic generator; REST control API |
+| `query-results-manager` | Consumes both architectures' raw sector-query result streams, correlates the latest pair, computes query time / start-time drift / target-set diff, publishes the comparison |
 | `ui` | Static Leaflet + STOMP.js frontend (nginx), no build step |
 | `monitoring/` | Prometheus scrape config + Grafana provisioning/dashboard |
 
@@ -67,15 +79,22 @@ graph LR
 | `track-observations` | interface-service | db-service, memory-service | `shipId` |
 | `track-updates-db` | db-service | websocket-gateway | `shipId` |
 | `track-updates-memory` | memory-service | websocket-gateway | `shipId` |
+| `sector-query-results-db` | db-service | query-results-manager | sector name |
+| `sector-query-results-memory` | memory-service | query-results-manager | sector name |
+| `sector-query-analysis` | query-results-manager | websocket-gateway | sector name |
 
 ### REST API (identical on `db-service` and `memory-service`)
 
 ```
-GET /tracks
-GET /tracks/{shipId}
-GET /tracks/in-area?minLat=&minLon=&maxLat=&maxLon=
-GET /tracks/in-radius?lat=&lon=&radiusKm=
-GET /tracks/nearest?lat=&lon=&limit=
+GET  /tracks
+GET  /tracks/{shipId}
+GET  /tracks/in-area?minLat=&minLon=&maxLat=&maxLon=
+GET  /tracks/in-radius?lat=&lon=&radiusKm=
+GET  /tracks/nearest?lat=&lon=&limit=
+
+POST   /sector-subscription   {name, minLat, minLon, maxLat, maxLon, intervalMillis}
+DELETE /sector-subscription
+GET    /sector-subscription
 ```
 
 ## Running it
@@ -96,6 +115,7 @@ This builds all Maven modules, then `docker compose up --build`.
 | memory-service | http://localhost:8083 |
 | websocket-gateway | http://localhost:8084 (STOMP endpoint `/ws`) |
 | replay-generator | http://localhost:8085 |
+| query-results-manager | http://localhost:8086 |
 | Prometheus | http://localhost:9090 |
 | Grafana | http://localhost:3000 (admin/admin) |
 | Kafka (external) | localhost:29092 |
@@ -149,39 +169,57 @@ sequenceDiagram
     UI->>UI: move marker, redraw db-vs-memory lag line/arrow
 ```
 
-### 2. Sector Query Benchmark — the DB-vs-memory query comparison
+### 2. Sector Subscription — the DB-vs-memory query comparison
 
-This is the tool for the "which is faster to query" question: same sector,
-same interval, both engines, measured client-side (real network + server
-round trip).
+The "which is faster and more correct to query" question, modeled as a
+native recurring capability of each backend rather than an external poller:
+the UI sends the sector config directly to both `db-service` and
+`memory-service`; each queries its **own** storage on its **own** schedule
+and publishes a `QueryResultMessage` to its own Kafka topic.
+`query-results-manager` correlates the latest message from each side and
+publishes the comparison — delivered to the UI through the exact same
+Kafka-topic → `websocket-gateway` → STOMP path the live tracks already use.
 
 ```mermaid
 sequenceDiagram
-    participant U as User (UI or curl)
-    participant RG as replay-generator (SectorQueryRunner)
+    participant U as User (UI)
     participant DB as db-service
     participant PG as PostGIS
     participant MEM as memory-service
     participant GRID as Grid Index
+    participant KDB as Kafka (sector-query-results-db)
+    participant KMEM as Kafka (sector-query-results-memory)
+    participant QRM as query-results-manager
+    participant KA as Kafka (sector-query-analysis)
+    participant WS as websocket-gateway
 
-    U->>RG: POST /sector-query/start {sector, intervalMillis}
+    U->>DB: POST /sector-subscription {sector, intervalMillis}
+    U->>MEM: POST /sector-subscription {sector, intervalMillis}
 
-    loop every intervalMillis
-        RG->>DB: GET /tracks/in-area?sector
-        DB->>PG: ST_Within(geom, envelope) [GIST index]
-        PG-->>DB: matching rows
-        DB-->>RG: tracks[] (+ measured latency)
-
-        RG->>MEM: GET /tracks/in-area?sector
-        MEM->>GRID: shipIdsInArea() -> exact bbox filter
-        GRID-->>MEM: candidate shipIds
-        MEM-->>RG: tracks[] (+ measured latency)
-
-        RG->>RG: record sector_query_latency{architecture} timer<br/>+ sector_query_result_count{architecture} gauge
+    par DB architecture, on its own timer
+        loop every intervalMillis
+            DB->>DB: queryStartTime = now
+            DB->>PG: ST_Within(geom, envelope) [GIST index]
+            PG-->>DB: matching rows
+            DB->>DB: queryEndTime = now
+            DB->>KDB: publish QueryResultMessage(architecture=db, targetIds, queryStartTime, queryEndTime)
+        end
+    and Memory architecture, on its own timer
+        loop every intervalMillis
+            MEM->>MEM: queryStartTime = now
+            MEM->>GRID: shipIdsInArea() -> exact bbox filter
+            GRID-->>MEM: candidate shipIds
+            MEM->>MEM: queryEndTime = now
+            MEM->>KMEM: publish QueryResultMessage(architecture=memory, targetIds, queryStartTime, queryEndTime)
+        end
     end
 
-    U->>RG: GET /sector-query/status (polled ~1s)
-    RG-->>U: {db: {avg, max, count}, memory: {avg, max, count}}
+    KDB->>QRM: consume (latest-per-architecture correlation)
+    KMEM->>QRM: consume
+    QRM->>QRM: dbQueryTimeMs, memoryQueryTimeMs,<br/>startTimeDeltaMs, onlyInDb, onlyInMemory, matched
+    QRM->>KA: publish SectorQueryAnalysis
+    KA->>WS: consume
+    WS->>U: STOMP /topic/sector-analysis
 ```
 
 ### 3. Recovery behavior — durability vs. replay
@@ -216,13 +254,11 @@ sequenceDiagram
 
 ## Benchmark tools
 
-Both are controlled via `replay-generator`'s REST API and from the UI's
-sidebar panels.
-
 ### Vessel traffic generator
 
-Simulates N vessels moving (dead-reckoning + heading jitter), posting to
-`interface-service` in configurable bursts.
+Controlled via `replay-generator`'s REST API. Simulates N vessels moving
+(dead-reckoning + heading jitter), posting to `interface-service` in
+configurable bursts.
 
 ```bash
 curl -X POST http://localhost:8085/benchmarks/start -H 'Content-Type: application/json' -d '{
@@ -237,24 +273,30 @@ curl -X POST http://localhost:8085/benchmarks/stop
 curl http://localhost:8085/benchmarks/status
 ```
 
-### Sector Query Benchmark
+### Sector Subscription
 
-Repeatedly queries one fixed bounding box on both backends and compares
-latency + result count.
+Started directly on each backend (not through replay-generator) — that's
+the point: the recurring query is a native capability of each architecture,
+not an external client polling it.
 
 ```bash
-curl -X POST http://localhost:8085/sector-query/start -H 'Content-Type: application/json' -d '{
-  "name": "sector1",
-  "minLat": 32, "minLon": 0, "maxLat": 45, "maxLon": 30,
-  "intervalMillis": 500
+curl -X POST http://localhost:8082/sector-subscription -H 'Content-Type: application/json' -d '{
+  "name": "sector1", "minLat": 32, "minLon": 0, "maxLat": 45, "maxLon": 30, "intervalMillis": 1000
 }'
-curl -X POST http://localhost:8085/sector-query/stop
-curl http://localhost:8085/sector-query/status
+curl -X POST http://localhost:8083/sector-subscription -H 'Content-Type: application/json' -d '{
+  "name": "sector1", "minLat": 32, "minLon": 0, "maxLat": 45, "maxLon": 30, "intervalMillis": 1000
+}'
+curl -X DELETE http://localhost:8082/sector-subscription
+curl -X DELETE http://localhost:8083/sector-subscription
+
+# the correlated comparison, same data the UI/Grafana read:
+curl http://localhost:8086/analysis/status
 ```
 
-`status` returns per-architecture sample count, avg/last/max latency (ms),
-last result count, and error count — the same numbers driving the UI panel
-and the Grafana "Sector Query Latency" panels.
+`analysis/status` (and the live `/topic/sector-analysis` STOMP stream)
+returns each side's raw `QueryResultMessage` (targetIds, queryStartTime,
+queryEndTime), plus the derived `dbQueryTimeMs`, `memoryQueryTimeMs`,
+`startTimeDeltaMs`, `commonCount`, `onlyInDb`, `onlyInMemory`, and `matched`.
 
 ## UI features (http://localhost:8080)
 
@@ -267,19 +309,23 @@ and the Grafana "Sector Query Latency" panels.
   pipeline timestamps)
 - Geospatial search against either backend over the current map viewport
 - Vessel traffic benchmark control panel
-- Sector Query Benchmark control panel with a live DB-vs-Memory comparison
-  table and a plain-English "N is faster" verdict
+- Sector Subscription panel: starts/stops the recurring query on both
+  backends directly, draws the sector on the map, and shows a live
+  comparison table (query time each side, start-time drift, common/only-in
+  target counts) plus a plain-English "N is faster" / mismatch verdict,
+  fed live over STOMP
 - Link to Grafana
 
 ## Metrics & Grafana
 
-Every service exposes `/actuator/prometheus`; Prometheus scrapes all five
+Every service exposes `/actuator/prometheus`; Prometheus scrapes all six
 Java services every 5s. The provisioned Grafana dashboard ("Ship Tracker
 Benchmark Platform") includes: ingest throughput, websocket message rate,
 per-service CPU/heap, `getById`/`inRadius` query latency, connected clients,
-memory-architecture cache/index size and rebuild duration, and the three
-Sector Query Benchmark panels (avg latency, P99/max latency, result-count
-parity check).
+memory-architecture cache/index size and rebuild duration, and three Sector
+Subscription panels — query time by service, query start-time delta between
+the two independent schedules, and target-set mismatch count (should be ~0;
+nonzero is a real correctness signal, not just a speed difference).
 
 ## Known v1 scope simplifications
 
@@ -293,3 +339,7 @@ Documented intentionally, not silently dropped:
   per-session server-side STOMP destinations
 - `ClientReceived` pipeline timing (the very last hop) isn't captured —
   would need a client-side telemetry beacon
+- `query-results-manager` correlates "whatever's latest from each side,"
+  not per-named-subscription — correct for the platform's one-subscription-
+  at-a-time usage pattern, but would need per-sector correlation keys to
+  support multiple concurrent subscriptions

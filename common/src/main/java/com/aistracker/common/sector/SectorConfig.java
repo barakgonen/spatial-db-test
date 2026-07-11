@@ -1,11 +1,11 @@
-package com.aistracker.replaygenerator.sectorquery;
+package com.aistracker.common.sector;
 
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 
-/** A fixed lat/lon sector, polled repeatedly on both backends to compare geospatial query latency. */
-public class SectorQueryConfig {
+/** A named bounding box, sent to db-service/memory-service to start or update a recurring sector query. */
+public class SectorConfig {
 
     @NotBlank
     private String name;

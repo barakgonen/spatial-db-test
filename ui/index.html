@@ -72,11 +72,11 @@
         <pre id="benchmark-status">idle</pre>
       </section>
 
-      <section id="sector-query-panel">
-        <h2>Sector Query Benchmark</h2>
-        <p class="hint">Repeatedly queries the same sector on both backends: db-service's PostGIS <code>ST_Within</code> (GIST index) vs memory-service's hand-rolled grid index.</p>
-        <form id="sector-query-form">
-          <label>Name <input type="text" name="name" value="sector1" /></label>
+      <section id="sector-subscription-panel">
+        <h2>Sector Subscription (live)</h2>
+        <p class="hint">Sends the sector config directly to db-service and memory-service. Each queries its own storage on its own timer and publishes a <code>QueryResultMessage</code> to Kafka; <code>query-results-manager</code> correlates the two streams and publishes a live comparison, delivered to this panel the same way live tracks are (Kafka topic &rarr; websocket-gateway &rarr; WS).</p>
+        <form id="sector-subscription-form">
+          <label>Name <input type="text" name="name" value="sub1" /></label>
           <div class="button-row">
             <button type="button" id="use-view-btn">Use current map view</button>
           </div>
@@ -86,24 +86,24 @@
           <label>Max lon <input type="number" step="0.0001" name="maxLon" required /></label>
           <label>Interval (ms) <input type="number" name="intervalMillis" value="1000" min="10" /></label>
           <div class="button-row">
-            <button type="submit" id="sector-start-btn">Start</button>
-            <button type="button" id="sector-stop-btn">Stop</button>
+            <button type="submit" id="sub-start-btn">Start</button>
+            <button type="button" id="sub-stop-btn">Stop</button>
           </div>
         </form>
-        <table id="sector-query-results">
+        <table id="sector-subscription-results">
           <thead>
             <tr><th></th><th>DB</th><th>Memory</th></tr>
           </thead>
           <tbody>
-            <tr><td>samples</td><td id="sq-db-samples">-</td><td id="sq-mem-samples">-</td></tr>
-            <tr><td>avg (ms)</td><td id="sq-db-avg">-</td><td id="sq-mem-avg">-</td></tr>
-            <tr><td>last (ms)</td><td id="sq-db-last">-</td><td id="sq-mem-last">-</td></tr>
-            <tr><td>max (ms)</td><td id="sq-db-max">-</td><td id="sq-mem-max">-</td></tr>
-            <tr><td>result count</td><td id="sq-db-count">-</td><td id="sq-mem-count">-</td></tr>
-            <tr><td>errors</td><td id="sq-db-errors">-</td><td id="sq-mem-errors">-</td></tr>
+            <tr><td>query time (ms)</td><td id="ss-db-time">-</td><td id="ss-mem-time">-</td></tr>
+            <tr><td>target count</td><td id="ss-db-count">-</td><td id="ss-mem-count">-</td></tr>
           </tbody>
         </table>
-        <div id="sector-query-verdict"></div>
+        <div>Query start-time delta: <span id="ss-start-delta">-</span> ms</div>
+        <div>Common targets: <span id="ss-common">-</span></div>
+        <div>Only in DB: <span id="ss-only-db">-</span></div>
+        <div>Only in Memory: <span id="ss-only-mem">-</span></div>
+        <div id="sector-subscription-verdict"></div>
       </section>
     </aside>
   </main>

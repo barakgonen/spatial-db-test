@@ -152,6 +152,7 @@
       msgCounters.memory++;
       upsertMarker('memory', JSON.parse(msg.body));
     });
+    stompClient.subscribe('/topic/sector-analysis', onSectorAnalysis);
   };
   stompClient.activate();
 
@@ -216,7 +217,9 @@
     }
   }, 2000);
 
-  // --- Sector Query Benchmark: repeatedly query the same sector on both backends ---
+  // --- Sector Subscription: db-service and memory-service each query their own storage on a
+  // timer and publish to Kafka; query-results-manager correlates the two streams and publishes
+  // a live comparison, delivered here the same way live tracks are (topic -> gateway -> WS).
   let sectorRectangle = null;
 
   function drawSector(minLat, minLon, maxLat, maxLon) {
@@ -230,7 +233,7 @@
 
   document.getElementById('use-view-btn').addEventListener('click', () => {
     const b = map.getBounds();
-    const form = document.getElementById('sector-query-form');
+    const form = document.getElementById('sector-subscription-form');
     form.minLat.value = b.getSouth().toFixed(4);
     form.minLon.value = b.getWest().toFixed(4);
     form.maxLat.value = b.getNorth().toFixed(4);
@@ -238,10 +241,10 @@
     drawSector(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
   });
 
-  const sectorForm = document.getElementById('sector-query-form');
-  sectorForm.addEventListener('submit', async (e) => {
+  const subscriptionForm = document.getElementById('sector-subscription-form');
+  subscriptionForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(sectorForm).entries());
+    const data = Object.fromEntries(new FormData(subscriptionForm).entries());
     const body = {
       name: data.name,
       minLat: Number(data.minLat),
@@ -251,60 +254,67 @@
       intervalMillis: Number(data.intervalMillis),
     };
     drawSector(body.minLat, body.minLon, body.maxLat, body.maxLon);
-    const res = await fetch(CONFIG.replayGeneratorUrl + '/sector-query/start', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      document.getElementById('sector-query-verdict').textContent = await res.text();
+    const verdictEl = document.getElementById('sector-subscription-verdict');
+    try {
+      const [dbRes, memRes] = await Promise.all([
+        fetch(CONFIG.dbServiceUrl + '/sector-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }),
+        fetch(CONFIG.memoryServiceUrl + '/sector-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }),
+      ]);
+      if (!dbRes.ok || !memRes.ok) {
+        verdictEl.textContent = `Failed to start: db=${dbRes.status} memory=${memRes.status}`;
+        verdictEl.style.color = '#e63946';
+      } else {
+        verdictEl.textContent = 'started - waiting for first comparison...';
+        verdictEl.style.color = '#555';
+      }
+    } catch (err) {
+      verdictEl.textContent = 'Failed to start: ' + err;
+      verdictEl.style.color = '#e63946';
     }
   });
 
-  document.getElementById('sector-stop-btn').addEventListener('click', async () => {
-    await fetch(CONFIG.replayGeneratorUrl + '/sector-query/stop', { method: 'POST' });
+  document.getElementById('sub-stop-btn').addEventListener('click', async () => {
+    await Promise.all([
+      fetch(CONFIG.dbServiceUrl + '/sector-subscription', { method: 'DELETE' }),
+      fetch(CONFIG.memoryServiceUrl + '/sector-subscription', { method: 'DELETE' }),
+    ]);
+    document.getElementById('sector-subscription-verdict').textContent = 'stopped';
+    document.getElementById('sector-subscription-verdict').style.color = '#555';
   });
 
   function setCell(id, value) {
     document.getElementById(id).textContent = value;
   }
 
-  setInterval(async () => {
-    try {
-      const res = await fetch(CONFIG.replayGeneratorUrl + '/sector-query/status');
-      const s = await res.json();
-      if (!s.running) {
-        document.getElementById('sector-query-verdict').textContent = 'idle';
-        return;
-      }
-      setCell('sq-db-samples', s.db.samples);
-      setCell('sq-mem-samples', s.memory.samples);
-      setCell('sq-db-avg', s.db.avgLatencyMs.toFixed(2));
-      setCell('sq-mem-avg', s.memory.avgLatencyMs.toFixed(2));
-      setCell('sq-db-last', s.db.lastLatencyMs.toFixed(2));
-      setCell('sq-mem-last', s.memory.lastLatencyMs.toFixed(2));
-      setCell('sq-db-max', s.db.maxLatencyMs.toFixed(2));
-      setCell('sq-mem-max', s.memory.maxLatencyMs.toFixed(2));
-      setCell('sq-db-count', s.db.lastResultCount);
-      setCell('sq-mem-count', s.memory.lastResultCount);
-      setCell('sq-db-errors', s.db.errors);
-      setCell('sq-mem-errors', s.memory.errors);
+  function onSectorAnalysis(msg) {
+    const a = JSON.parse(msg.body);
+    const verdictEl = document.getElementById('sector-subscription-verdict');
 
-      const verdictEl = document.getElementById('sector-query-verdict');
-      if (s.db.samples > 3 && s.memory.samples > 3) {
-        const dbAvg = s.db.avgLatencyMs;
-        const memAvg = s.memory.avgLatencyMs;
-        const faster = dbAvg < memAvg ? 'DB' : 'Memory';
-        const ratio = dbAvg < memAvg ? memAvg / dbAvg : dbAvg / memAvg;
-        verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster on average for this sector`;
-        verdictEl.style.color = faster === 'DB' ? '#1f77b4' : '#d62728';
-        if (s.db.lastResultCount !== s.memory.lastResultCount) {
-          verdictEl.textContent += ` (WARNING: result counts differ - ${s.db.lastResultCount} vs ${s.memory.lastResultCount})`;
-          verdictEl.style.color = '#e63946';
-        }
-      }
-    } catch (e) {
-      // replay-generator not reachable yet; ignore
+    if (!a.db || !a.memory) {
+      verdictEl.textContent = 'waiting for both sides to report in...';
+      verdictEl.style.color = '#555';
+      return;
     }
-  }, 1000);
+
+    setCell('ss-db-time', a.dbQueryTimeMs);
+    setCell('ss-mem-time', a.memoryQueryTimeMs);
+    setCell('ss-db-count', a.db.targetCount);
+    setCell('ss-mem-count', a.memory.targetCount);
+    setCell('ss-start-delta', a.startTimeDeltaMs);
+    setCell('ss-common', a.commonCount);
+    setCell('ss-only-db', a.onlyInDb.length);
+    setCell('ss-only-mem', a.onlyInMemory.length);
+
+    const faster = a.dbQueryTimeMs < a.memoryQueryTimeMs ? 'DB' : 'Memory';
+    const dbT = a.dbQueryTimeMs || 0.001;
+    const memT = a.memoryQueryTimeMs || 0.001;
+    const ratio = a.dbQueryTimeMs < a.memoryQueryTimeMs ? memT / dbT : dbT / memT;
+    verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster on this sector - `
+      + (a.matched ? 'target sets match' : `MISMATCH: ${a.onlyInDb.length} only in db, ${a.onlyInMemory.length} only in memory`);
+    verdictEl.style.color = a.matched ? (faster === 'DB' ? '#1f77b4' : '#d62728') : '#e63946';
+  }
 })();

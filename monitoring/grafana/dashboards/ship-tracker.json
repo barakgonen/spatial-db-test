@@ -93,37 +93,34 @@
     },
     {
       "id": 10,
-      "title": "Sector Query Latency: PostGIS (db) vs Grid Index (memory)",
+      "title": "Sector Subscription: Query Time (server-side, by service)",
       "type": "timeseries",
-      "description": "Client-observed end-to-end latency of GET /tracks/in-area against the same sector, repeated on a timer, per architecture.",
+      "description": "Each backend's own queryEndTime-queryStartTime for its recurring sector query - pure query-engine time, no network/Kafka hop included.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 32 },
       "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
       "targets": [
-        { "expr": "1000 * rate(sector_query_latency_seconds_sum{architecture=\"db\"}[1m]) / rate(sector_query_latency_seconds_count{architecture=\"db\"}[1m])", "legendFormat": "db (PostGIS)" },
-        { "expr": "1000 * rate(sector_query_latency_seconds_sum{architecture=\"memory\"}[1m]) / rate(sector_query_latency_seconds_count{architecture=\"memory\"}[1m])", "legendFormat": "memory (grid index)" }
+        { "expr": "1000 * rate(sector_subscription_query_seconds_sum[1m]) / rate(sector_subscription_query_seconds_count[1m])", "legendFormat": "{{application}}" }
       ]
     },
     {
       "id": 11,
-      "title": "Sector Query Latency P99 (ms)",
+      "title": "Sector Subscription: Query Start-Time Delta (ms)",
       "type": "timeseries",
-      "description": "Approximate p99 via max-over-time as a worst-case proxy (no percentile histogram configured).",
+      "description": "How far apart db-service's and memory-service's independent scheduled ticks fire, as measured by query-results-manager correlating the two streams. Small and stable is expected.",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 32 },
       "fieldConfig": { "defaults": { "unit": "ms" }, "overrides": [] },
       "targets": [
-        { "expr": "1000 * max_over_time(sector_query_latency_seconds_max{architecture=\"db\"}[1m])", "legendFormat": "db (PostGIS) max" },
-        { "expr": "1000 * max_over_time(sector_query_latency_seconds_max{architecture=\"memory\"}[1m])", "legendFormat": "memory (grid index) max" }
+        { "expr": "sector_subscription_start_time_delta_ms", "legendFormat": "start-time delta" }
       ]
     },
     {
       "id": 12,
-      "title": "Sector Query Result Count (correctness sanity check)",
+      "title": "Sector Subscription: Target Set Mismatch (correctness sanity check)",
       "type": "timeseries",
-      "description": "Both architectures should report the same vessel count for an identical sector at steady state; divergence indicates a correctness bug, not just a speed difference.",
+      "description": "Count of shipIds only db or only memory reported inside the sector for the same round. Should be ~0; nonzero indicates a real correctness divergence, not just a speed difference.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 40 },
       "targets": [
-        { "expr": "sector_query_result_count{architecture=\"db\"}", "legendFormat": "db count" },
-        { "expr": "sector_query_result_count{architecture=\"memory\"}", "legendFormat": "memory count" }
+        { "expr": "sector_subscription_target_mismatch_count", "legendFormat": "mismatch count" }
       ]
     }
   ]
