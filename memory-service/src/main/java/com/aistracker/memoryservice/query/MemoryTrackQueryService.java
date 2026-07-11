@@ -64,4 +64,31 @@ public class MemoryTrackQueryService implements TrackQueryService {
                 .limit(limit)
                 .toList();
     }
+
+    @Override
+    public List<Track> inFieldOfView(double cameraLat, double cameraLon, double courseDeg, double halfAngleDeg, double maxRangeKm) {
+        Set<String> candidates = index.shipIdsNear(cameraLat, cameraLon, maxRangeKm);
+        return candidates.stream()
+                .map(store::getById)
+                .flatMap(Optional::stream)
+                .filter(t -> GridSpatialIndex.distanceKm(cameraLat, cameraLon, t.getLatitude(), t.getLongitude()) <= maxRangeKm)
+                .filter(t -> GridSpatialIndex.isWithinCone(
+                        GridSpatialIndex.bearingDeg(cameraLat, cameraLon, t.getLatitude(), t.getLongitude()), courseDeg, halfAngleDeg))
+                .sorted(Comparator.comparingDouble(t -> GridSpatialIndex.distanceKm(cameraLat, cameraLon, t.getLatitude(), t.getLongitude())))
+                .toList();
+    }
+
+    @Override
+    public List<Track> inRadarZone(double centerLat, double centerLon, double minRangeKm, double maxRangeKm) {
+        Set<String> candidates = index.shipIdsNear(centerLat, centerLon, maxRangeKm);
+        return candidates.stream()
+                .map(store::getById)
+                .flatMap(Optional::stream)
+                .filter(t -> {
+                    double d = GridSpatialIndex.distanceKm(centerLat, centerLon, t.getLatitude(), t.getLongitude());
+                    return d >= minRangeKm && d <= maxRangeKm;
+                })
+                .sorted(Comparator.comparingDouble(t -> GridSpatialIndex.distanceKm(centerLat, centerLon, t.getLatitude(), t.getLongitude())))
+                .toList();
+    }
 }

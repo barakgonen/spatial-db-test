@@ -4,21 +4,20 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Published by db-service/memory-service to their own {@code sector-query-results-*} topic on
- * every tick of an active sector subscription. {@code query-results-manager} correlates the
- * latest message from each architecture to build a {@link SectorQueryAnalysis}.
+ * Published by db-service/memory-service to their own {@code camera-fov-results-*} topic on every
+ * tick of an active camera FOV subscription. Structurally mirrors {@link QueryResultMessage} but
+ * carries a {@link CameraFovConfig} instead of a {@link SectorConfig} - kept as a distinct type
+ * rather than a generic payload so each Kafka consumer factory can deserialize to a concrete class
+ * without type headers (see websocket-gateway's per-topic container factories).
  */
-public class QueryResultMessage {
+public class CameraFovResultMessage {
 
     private String architecture;
-    private SectorConfig sector;
+    private CameraFovConfig camera;
     private Instant queryStartTime;
     private Instant queryEndTime;
     private List<String> targetIds;
     private int targetCount;
-
-    public QueryResultMessage() {
-    }
 
     public String getArchitecture() {
         return architecture;
@@ -28,12 +27,12 @@ public class QueryResultMessage {
         this.architecture = architecture;
     }
 
-    public SectorConfig getSector() {
-        return sector;
+    public CameraFovConfig getCamera() {
+        return camera;
     }
 
-    public void setSector(SectorConfig sector) {
-        this.sector = sector;
+    public void setCamera(CameraFovConfig camera) {
+        this.camera = camera;
     }
 
     public Instant getQueryStartTime() {

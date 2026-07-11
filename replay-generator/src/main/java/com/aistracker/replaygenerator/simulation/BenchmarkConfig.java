@@ -1,26 +1,30 @@
 package com.aistracker.replaygenerator.simulation;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Positive;
+
+import java.util.List;
 
 /**
  * Configurable benchmark workload, per the spec's example:
- * "300 vessels, 20 updates/sec, 40s burst every 1 minute, 30 minute duration".
+ * "300 vessels, 20 updates/sec, 40s burst every 1 minute, 30 minute duration",
+ * generalized so each radar zone gets its own vessel count and reporting
+ * rate ({@link RadarZoneWorkload}) - a zone with more/faster-reporting
+ * vessels can be benchmarked alongside a sparser one in the same run.
  * {@code updateRatePerSecPerVessel} applies only during burst windows; the
- * generator is silent between bursts, so effective peak throughput is
- * {@code vesselCount * updateRatePerSecPerVessel} messages/sec.
+ * generator is silent between bursts, so effective peak throughput for a
+ * zone is {@code vesselCount * updateRatePerSecPerVessel} messages/sec.
  */
 public class BenchmarkConfig {
 
     @NotBlank
     private String name;
 
-    @Positive
-    private int vesselCount = 100;
-
-    @Positive
-    private double updateRatePerSecPerVessel = 1.0;
+    @NotEmpty
+    private List<@Valid RadarZoneWorkload> radarZoneWorkloads;
 
     @Positive
     private int burstDurationSec = 40;
@@ -39,20 +43,12 @@ public class BenchmarkConfig {
         this.name = name;
     }
 
-    public int getVesselCount() {
-        return vesselCount;
+    public List<RadarZoneWorkload> getRadarZoneWorkloads() {
+        return radarZoneWorkloads;
     }
 
-    public void setVesselCount(int vesselCount) {
-        this.vesselCount = vesselCount;
-    }
-
-    public double getUpdateRatePerSecPerVessel() {
-        return updateRatePerSecPerVessel;
-    }
-
-    public void setUpdateRatePerSecPerVessel(double updateRatePerSecPerVessel) {
-        this.updateRatePerSecPerVessel = updateRatePerSecPerVessel;
+    public void setRadarZoneWorkloads(List<RadarZoneWorkload> radarZoneWorkloads) {
+        this.radarZoneWorkloads = radarZoneWorkloads;
     }
 
     public int getBurstDurationSec() {

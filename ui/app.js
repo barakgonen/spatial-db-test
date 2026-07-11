@@ -30,10 +30,6 @@
     else map.removeLayer(compareLayer);
   });
 
-  function serviceUrlFor(arch) {
-    return arch === 'db' ? CONFIG.dbServiceUrl : CONFIG.memoryServiceUrl;
-  }
-
   function upsertMarker(arch, track) {
     const layer = layers[arch];
     const map_ = markers[arch];
@@ -152,7 +148,8 @@
       msgCounters.memory++;
       upsertMarker('memory', JSON.parse(msg.body));
     });
-    stompClient.subscribe('/topic/sector-analysis', onSectorAnalysis);
+    stompClient.subscribe('/topic/camera-fov-analysis', onCameraFovAnalysis);
+    stompClient.subscribe('/topic/radar-zone-analysis', onRadarZoneAnalysis);
   };
   stompClient.activate();
 
@@ -163,34 +160,122 @@
     msgCounters.memory = 0;
   }, 1000);
 
-  // --- Geospatial search over the current viewport ---
-  document.getElementById('search-area-btn').addEventListener('click', async () => {
-    const arch = document.getElementById('search-arch').value;
-    const bounds = map.getBounds();
-    const url = new URL(serviceUrlFor(arch) + '/tracks/in-area');
-    url.searchParams.set('minLat', bounds.getSouth());
-    url.searchParams.set('minLon', bounds.getWest());
-    url.searchParams.set('maxLat', bounds.getNorth());
-    url.searchParams.set('maxLon', bounds.getEast());
-    try {
-      const res = await fetch(url);
-      const tracks = await res.json();
-      document.getElementById('search-results').textContent = tracks.length + ' vessel(s) in view';
-      tracks.forEach((t) => upsertMarker(arch, t));
-    } catch (e) {
-      document.getElementById('search-results').textContent = 'Search failed: ' + e;
+  // --- Benchmark control: one vessel-count + rate workload per radar zone, so different
+  // radars can be exercised at different reporting rates within the same run. Every defined
+  // radar zone is included by default; the trash icon excludes a zone from THIS benchmark
+  // without deleting the zone itself, and the "+ Add to benchmark" control re-includes it. ---
+  const benchmarkZoneInputs = new Map(); // zoneName -> {vesselCount, rate}, preserved across row re-renders
+  const excludedBenchmarkZones = new Set(); // zoneName -> excluded from the benchmark workload (zone still exists)
+
+  function renderBenchmarkZoneRows() {
+    const container = document.getElementById('benchmark-zone-rows');
+    const hint = document.getElementById('benchmark-no-zones-hint');
+    const startBtn = document.getElementById('start-btn');
+    const addRow = document.getElementById('benchmark-add-zone-row');
+    const addSelect = document.getElementById('benchmark-add-zone-select');
+
+    const allZoneNames = Array.from(radarZones.keys());
+    Array.from(excludedBenchmarkZones).forEach((n) => {
+      if (!radarZones.has(n)) excludedBenchmarkZones.delete(n);
+    });
+    const includedNames = allZoneNames.filter((n) => !excludedBenchmarkZones.has(n));
+    const excludedNames = allZoneNames.filter((n) => excludedBenchmarkZones.has(n));
+
+    container.querySelectorAll('.benchmark-zone-row').forEach((row) => {
+      benchmarkZoneInputs.set(row.dataset.zoneName, {
+        vesselCount: row.querySelector('.bz-vessel-count').value,
+        rate: row.querySelector('.bz-rate').value,
+      });
+    });
+
+    container.innerHTML = '';
+    includedNames.forEach((name) => {
+      const saved = benchmarkZoneInputs.get(name) || { vesselCount: 20, rate: 1 };
+      const row = document.createElement('div');
+      row.className = 'benchmark-zone-row entity-card';
+      row.dataset.zoneName = name;
+      row.innerHTML = `
+        <div class="entity-card-header">
+          <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9662;</button>
+          <strong>${name}</strong>
+          <button type="button" class="remove-entity-btn" title="Remove from this benchmark" aria-label="Remove from benchmark">&#128465;</button>
+        </div>
+        <div class="entity-card-body">
+          <label>Vessels <input type="number" class="bz-vessel-count" value="${saved.vesselCount}" min="1" /></label>
+          <label>Rate (updates/sec/vessel) <input type="number" step="0.1" class="bz-rate" value="${saved.rate}" min="0.1" /></label>
+        </div>
+      `;
+      container.appendChild(row);
+    });
+
+    hint.style.display = allZoneNames.length ? 'none' : 'block';
+    startBtn.disabled = includedNames.length === 0;
+
+    if (excludedNames.length > 0) {
+      addRow.hidden = false;
+      addSelect.innerHTML = excludedNames.map((n) => `<option value="${n}">${n}</option>`).join('');
+    } else {
+      addRow.hidden = true;
+    }
+  }
+  // Note: radarZones (declared further down, in the Radar Zones section) is only read
+  // inside this function, which is first invoked later (from event handlers/promise
+  // callbacks) - by then the whole script has finished its synchronous top-level init.
+
+  document.getElementById('benchmark-zone-rows').addEventListener('click', (e) => {
+    const row = e.target.closest('.benchmark-zone-row');
+    if (!row) return;
+    if (e.target.classList.contains('entity-collapse-toggle')) {
+      const body = row.querySelector('.entity-card-body');
+      body.classList.toggle('collapsed');
+      e.target.innerHTML = body.classList.contains('collapsed') ? '&#9656;' : '&#9662;';
+      return;
+    }
+    if (e.target.classList.contains('remove-entity-btn')) {
+      excludedBenchmarkZones.add(row.dataset.zoneName);
+      renderBenchmarkZoneRows();
     }
   });
 
-  // --- Benchmark control ---
+  document.getElementById('benchmark-add-zone-btn').addEventListener('click', () => {
+    const select = document.getElementById('benchmark-add-zone-select');
+    if (!select.value) return;
+    excludedBenchmarkZones.delete(select.value);
+    renderBenchmarkZoneRows();
+  });
+
+  function updateBenchmarkStatusDisplay(status) {
+    document.getElementById('benchmark-status').textContent = JSON.stringify(status, null, 2);
+    const wrap = document.getElementById('benchmark-progress-wrap');
+    const fill = document.getElementById('benchmark-progress-fill');
+    const label = document.getElementById('benchmark-progress-label');
+    if (status && status.running) {
+      wrap.hidden = false;
+      const pct = Math.max(0, Math.min(100, Math.round(status.progressPercent)));
+      fill.style.width = pct + '%';
+      label.textContent = `${pct}% (${status.elapsedSec}s / ${status.config.totalDurationSec}s)`;
+    } else {
+      wrap.hidden = true;
+      fill.style.width = '0%';
+    }
+  }
+
   const form = document.getElementById('benchmark-form');
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(form).entries());
+    const radarZoneWorkloads = Array.from(document.querySelectorAll('#benchmark-zone-rows .benchmark-zone-row')).map((row) => ({
+      zoneName: row.dataset.zoneName,
+      vesselCount: Number(row.querySelector('.bz-vessel-count').value),
+      updateRatePerSecPerVessel: Number(row.querySelector('.bz-rate').value),
+    }));
+    if (radarZoneWorkloads.length === 0) {
+      alert('Define at least one radar zone first.');
+      return;
+    }
     const body = {
       name: data.name,
-      vesselCount: Number(data.vesselCount),
-      updateRatePerSecPerVessel: Number(data.updateRatePerSecPerVessel),
+      radarZoneWorkloads,
       burstDurationSec: Number(data.burstDurationSec),
       burstIntervalSec: Number(data.burstIntervalSec),
       totalDurationSec: Number(data.totalDurationSec),
@@ -200,121 +285,468 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    document.getElementById('benchmark-status').textContent = await res.text();
+    if (!res.ok) {
+      alert('Failed to start simulation: ' + (await res.text()));
+      return;
+    }
+    updateBenchmarkStatusDisplay(await res.json());
   });
 
   document.getElementById('stop-btn').addEventListener('click', async () => {
     const res = await fetch(CONFIG.replayGeneratorUrl + '/benchmarks/stop', { method: 'POST' });
-    document.getElementById('benchmark-status').textContent = await res.text();
+    if (!res.ok) {
+      alert('Failed to stop simulation: ' + (await res.text()));
+      return;
+    }
+    updateBenchmarkStatusDisplay(await res.json());
   });
 
   setInterval(async () => {
     try {
       const res = await fetch(CONFIG.replayGeneratorUrl + '/benchmarks/status');
-      document.getElementById('benchmark-status').textContent = await res.text();
+      if (!res.ok) return;
+      updateBenchmarkStatusDisplay(await res.json());
     } catch (e) {
       // replay-generator not reachable yet; ignore
     }
   }, 2000);
 
-  // --- Sector Subscription: db-service and memory-service each query their own storage on a
-  // timer and publish to Kafka; query-results-manager correlates the two streams and publishes
-  // a live comparison, delivered here the same way live tracks are (topic -> gateway -> WS).
-  let sectorRectangle = null;
-
-  function drawSector(minLat, minLon, maxLat, maxLon) {
-    const bounds = [[minLat, minLon], [maxLat, maxLon]];
-    if (!sectorRectangle) {
-      sectorRectangle = L.rectangle(bounds, { color: '#e8b93f', weight: 2, fillOpacity: 0.05, dashArray: '6,4' }).addTo(map);
-    } else {
-      sectorRectangle.setBounds(bounds);
-    }
+  // --- Camera FOV: multiple named cameras, each an angular field of view (bearing+range cone
+  // instead of a bounding box). Same per-name multi-subscription pattern as Radar Zones.
+  function destinationPoint(lat, lon, bearingDeg, distanceKm) {
+    const R = 6371;
+    const brng = (bearingDeg * Math.PI) / 180;
+    const lat1 = (lat * Math.PI) / 180;
+    const lon1 = (lon * Math.PI) / 180;
+    const angDist = distanceKm / R;
+    const lat2 = Math.asin(Math.sin(lat1) * Math.cos(angDist) + Math.cos(lat1) * Math.sin(angDist) * Math.cos(brng));
+    const lon2 = lon1 + Math.atan2(
+      Math.sin(brng) * Math.sin(angDist) * Math.cos(lat1),
+      Math.cos(angDist) - Math.sin(lat1) * Math.sin(lat2)
+    );
+    return [(lat2 * 180) / Math.PI, (((lon2 * 180) / Math.PI + 540) % 360) - 180];
   }
 
-  document.getElementById('use-view-btn').addEventListener('click', () => {
-    const b = map.getBounds();
-    const form = document.getElementById('sector-subscription-form');
-    form.minLat.value = b.getSouth().toFixed(4);
-    form.minLon.value = b.getWest().toFixed(4);
-    form.maxLat.value = b.getNorth().toFixed(4);
-    form.maxLon.value = b.getEast().toFixed(4);
-    drawSector(b.getSouth(), b.getWest(), b.getNorth(), b.getEast());
+  const CAMERA_COLORS = ['#ffd60a', '#06d6a0', '#118ab2', '#ef476f', '#8338ec', '#fb5607'];
+  const cameras = new Map(); // name -> { config, marker, polygon, color }
+  let nextCameraColorIndex = 0;
+  // Names the user explicitly removed - a late/in-flight analysis message for one of these
+  // must not resurrect its card. Cleared when the name is (re-)added.
+  const removedCameraNames = new Set();
+
+  function drawCameraFov(config, color) {
+    let entry = cameras.get(config.name);
+    if (entry) {
+      if (entry.marker) map.removeLayer(entry.marker);
+      if (entry.polygon) map.removeLayer(entry.polygon);
+    } else {
+      entry = { color: color || CAMERA_COLORS[nextCameraColorIndex++ % CAMERA_COLORS.length] };
+    }
+    entry.config = config;
+
+    entry.marker = L.circleMarker([config.cameraLat, config.cameraLon], {
+      radius: 7, color: '#1a1a2e', weight: 2, fillColor: entry.color, fillOpacity: 1,
+    }).addTo(map).bindTooltip(config.name);
+
+    const steps = 24;
+    const arcPoints = [];
+    for (let i = 0; i <= steps; i++) {
+      const bearing = config.courseDeg - config.halfAngleDeg + (2 * config.halfAngleDeg * i) / steps;
+      arcPoints.push(destinationPoint(config.cameraLat, config.cameraLon, bearing, config.maxRangeKm));
+    }
+    const polygonPoints = [[config.cameraLat, config.cameraLon], ...arcPoints, [config.cameraLat, config.cameraLon]];
+    entry.polygon = L.polygon(polygonPoints, {
+      color: entry.color, weight: 2, fillColor: entry.color, fillOpacity: 0.15,
+    }).addTo(map);
+
+    cameras.set(config.name, entry);
+    return entry;
+  }
+
+  function removeCameraVisual(name) {
+    const entry = cameras.get(name);
+    if (!entry) return;
+    if (entry.marker) map.removeLayer(entry.marker);
+    if (entry.polygon) map.removeLayer(entry.polygon);
+    cameras.delete(name);
+  }
+
+  function cameraCardId(name) {
+    return 'camera-fov-card-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
+  function ensureCameraCard(name, color) {
+    const id = cameraCardId(name);
+    let card = document.getElementById(id);
+    if (card) return card;
+    card = document.createElement('div');
+    card.className = 'entity-card';
+    card.id = id;
+    card.dataset.cameraName = name;
+    card.innerHTML = `
+      <div class="entity-card-header">
+        <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
+        <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name}</strong>
+        <button type="button" class="remove-entity-btn" title="Remove camera" aria-label="Remove camera">&#128465;</button>
+      </div>
+      <div class="entity-card-body collapsed">
+        <table>
+          <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
+          <tbody>
+            <tr><td>query time (ms)</td><td class="cf-db-time">-</td><td class="cf-mem-time">-</td></tr>
+            <tr><td>target count</td><td class="cf-db-count">-</td><td class="cf-mem-count">-</td></tr>
+          </tbody>
+        </table>
+        <div>start delta: <span class="cf-start-delta">-</span> ms | common: <span class="cf-common">-</span> | only db: <span class="cf-only-db">-</span> | only mem: <span class="cf-only-mem">-</span></div>
+        <div class="entity-verdict">waiting for first comparison...</div>
+      </div>
+    `;
+    document.getElementById('camera-fov-list').appendChild(card);
+    return card;
+  }
+
+  document.getElementById('camera-fov-list').addEventListener('click', async (e) => {
+    const card = e.target.closest('.entity-card');
+    if (!card) return;
+    if (e.target.classList.contains('entity-collapse-toggle')) {
+      const body = card.querySelector('.entity-card-body');
+      body.classList.toggle('collapsed');
+      e.target.innerHTML = body.classList.contains('collapsed') ? '&#9656;' : '&#9662;';
+      return;
+    }
+    if (!e.target.classList.contains('remove-entity-btn')) return;
+    const name = card.dataset.cameraName;
+    removedCameraNames.add(name);
+    let dbRes, memRes;
+    try {
+      [dbRes, memRes] = await Promise.all([
+        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription/' + encodeURIComponent(name), { method: 'DELETE' }),
+        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription/' + encodeURIComponent(name), { method: 'DELETE' }),
+      ]);
+    } catch (err) {
+      removedCameraNames.delete(name);
+      alert('Failed to remove camera: ' + err);
+      return;
+    }
+    if (!dbRes.ok || !memRes.ok) {
+      removedCameraNames.delete(name);
+      alert(`Failed to remove camera: db=${dbRes.status} memory=${memRes.status}`);
+      return;
+    }
+    removeCameraVisual(name);
+    card.remove();
   });
 
-  const subscriptionForm = document.getElementById('sector-subscription-form');
-  subscriptionForm.addEventListener('submit', async (e) => {
+  let placingCamera = false;
+  const placeCameraBtn = document.getElementById('place-camera-btn');
+  placeCameraBtn.addEventListener('click', () => {
+    placingCamera = !placingCamera;
+    placeCameraBtn.classList.toggle('active', placingCamera);
+    placeCameraBtn.textContent = placingCamera ? 'Click the map now...' : 'Click map to place camera';
+  });
+
+  const cameraForm = document.getElementById('camera-fov-form');
+  const cameraAddToggleBtn = document.getElementById('camera-add-toggle-btn');
+  const cameraCancelBtn = document.getElementById('camera-cancel-btn');
+  cameraAddToggleBtn.addEventListener('click', () => {
+    cameraForm.hidden = false;
+    cameraAddToggleBtn.hidden = true;
+  });
+  cameraCancelBtn.addEventListener('click', () => {
+    cameraForm.hidden = true;
+    cameraAddToggleBtn.hidden = false;
+    cameraForm.reset();
+  });
+  map.on('click', (e) => {
+    if (placingCamera) {
+      cameraForm.cameraLat.value = e.latlng.lat.toFixed(4);
+      cameraForm.cameraLon.value = e.latlng.lng.toFixed(4);
+      placingCamera = false;
+      placeCameraBtn.classList.remove('active');
+      placeCameraBtn.textContent = 'Click map to place camera';
+    } else if (placingRadar) {
+      const radarForm = document.getElementById('radar-zone-form');
+      radarForm.centerLat.value = e.latlng.lat.toFixed(4);
+      radarForm.centerLon.value = e.latlng.lng.toFixed(4);
+      placingRadar = false;
+      placeRadarBtn.classList.remove('active');
+      placeRadarBtn.textContent = 'Click map to place radar';
+    }
+  });
+
+  cameraForm.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(subscriptionForm).entries());
-    const body = {
+    const data = Object.fromEntries(new FormData(cameraForm).entries());
+    const config = {
       name: data.name,
-      minLat: Number(data.minLat),
-      minLon: Number(data.minLon),
-      maxLat: Number(data.maxLat),
-      maxLon: Number(data.maxLon),
+      cameraLat: Number(data.cameraLat),
+      cameraLon: Number(data.cameraLon),
+      courseDeg: Number(data.courseDeg),
+      halfAngleDeg: Number(data.halfAngleDeg),
+      maxRangeKm: Number(data.maxRangeKm),
       intervalMillis: Number(data.intervalMillis),
     };
-    drawSector(body.minLat, body.minLon, body.maxLat, body.maxLon);
-    const verdictEl = document.getElementById('sector-subscription-verdict');
     try {
       const [dbRes, memRes] = await Promise.all([
-        fetch(CONFIG.dbServiceUrl + '/sector-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
         }),
-        fetch(CONFIG.memoryServiceUrl + '/sector-subscription', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        fetch(CONFIG.memoryServiceUrl + '/camera-fov-subscription', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
         }),
       ]);
       if (!dbRes.ok || !memRes.ok) {
-        verdictEl.textContent = `Failed to start: db=${dbRes.status} memory=${memRes.status}`;
-        verdictEl.style.color = '#e63946';
-      } else {
-        verdictEl.textContent = 'started - waiting for first comparison...';
-        verdictEl.style.color = '#555';
+        alert(`Failed to add camera: db=${dbRes.status} memory=${memRes.status}`);
+        return;
       }
+      removedCameraNames.delete(config.name);
+      const entry = drawCameraFov(config);
+      ensureCameraCard(config.name, entry.color);
+      cameraForm.hidden = true;
+      cameraAddToggleBtn.hidden = false;
     } catch (err) {
-      verdictEl.textContent = 'Failed to start: ' + err;
-      verdictEl.style.color = '#e63946';
+      alert('Failed to add camera: ' + err);
     }
   });
 
-  document.getElementById('sub-stop-btn').addEventListener('click', async () => {
-    await Promise.all([
-      fetch(CONFIG.dbServiceUrl + '/sector-subscription', { method: 'DELETE' }),
-      fetch(CONFIG.memoryServiceUrl + '/sector-subscription', { method: 'DELETE' }),
-    ]);
-    document.getElementById('sector-subscription-verdict').textContent = 'stopped';
-    document.getElementById('sector-subscription-verdict').style.color = '#555';
-  });
-
-  function setCell(id, value) {
-    document.getElementById(id).textContent = value;
-  }
-
-  function onSectorAnalysis(msg) {
+  function onCameraFovAnalysis(msg) {
     const a = JSON.parse(msg.body);
-    const verdictEl = document.getElementById('sector-subscription-verdict');
+    if (removedCameraNames.has(a.cameraName)) return; // stray message for a camera we just removed
+    const card = ensureCameraCard(a.cameraName, cameras.get(a.cameraName) && cameras.get(a.cameraName).color);
 
     if (!a.db || !a.memory) {
-      verdictEl.textContent = 'waiting for both sides to report in...';
-      verdictEl.style.color = '#555';
+      card.querySelector('.entity-verdict').textContent = 'waiting for both sides to report in...';
+      card.querySelector('.entity-verdict').style.color = '#555';
       return;
     }
 
-    setCell('ss-db-time', a.dbQueryTimeMs);
-    setCell('ss-mem-time', a.memoryQueryTimeMs);
-    setCell('ss-db-count', a.db.targetCount);
-    setCell('ss-mem-count', a.memory.targetCount);
-    setCell('ss-start-delta', a.startTimeDeltaMs);
-    setCell('ss-common', a.commonCount);
-    setCell('ss-only-db', a.onlyInDb.length);
-    setCell('ss-only-mem', a.onlyInMemory.length);
+    card.querySelector('.cf-db-time').textContent = a.dbQueryTimeMs;
+    card.querySelector('.cf-mem-time').textContent = a.memoryQueryTimeMs;
+    card.querySelector('.cf-db-count').textContent = a.db.targetCount;
+    card.querySelector('.cf-mem-count').textContent = a.memory.targetCount;
+    card.querySelector('.cf-start-delta').textContent = a.startTimeDeltaMs;
+    card.querySelector('.cf-common').textContent = a.commonCount;
+    card.querySelector('.cf-only-db').textContent = a.onlyInDb.length;
+    card.querySelector('.cf-only-mem').textContent = a.onlyInMemory.length;
 
     const faster = a.dbQueryTimeMs < a.memoryQueryTimeMs ? 'DB' : 'Memory';
-    const dbT = a.dbQueryTimeMs || 0.001;
-    const memT = a.memoryQueryTimeMs || 0.001;
+    // Floor at 0.5ms: both sides often round to 0ms for fast in-memory-scale queries,
+    // and dividing by a near-zero value produces meaningless "50000x faster" ratios.
+    const dbT = Math.max(a.dbQueryTimeMs, 0.5);
+    const memT = Math.max(a.memoryQueryTimeMs, 0.5);
     const ratio = a.dbQueryTimeMs < a.memoryQueryTimeMs ? memT / dbT : dbT / memT;
-    verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster on this sector - `
+    const verdictEl = card.querySelector('.entity-verdict');
+    verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster - `
       + (a.matched ? 'target sets match' : `MISMATCH: ${a.onlyInDb.length} only in db, ${a.onlyInMemory.length} only in memory`);
     verdictEl.style.color = a.matched ? (faster === 'DB' ? '#1f77b4' : '#d62728') : '#e63946';
   }
+
+  // Pick up any cameras already defined (e.g. from before a page reload).
+  fetch(CONFIG.dbServiceUrl + '/camera-fov-subscription')
+    .then((res) => res.json())
+    .then((configs) => {
+      configs.forEach((config) => {
+        const entry = drawCameraFov(config);
+        ensureCameraCard(config.name, entry.color);
+      });
+    })
+    .catch(() => { /* db-service not reachable yet; ignore */ });
+
+  // --- Radar Zones: multiple named static coverage annuli, owned by replay-generator (which
+  // also confines vessel generation to them), each independently detected and compared.
+  const RADAR_COLORS = ['#e63946', '#2a9d8f', '#457b9d', '#f4a261', '#9b5de5', '#00b4d8'];
+  const radarZones = new Map(); // name -> { config, circleMax, circleMin, color }
+  let nextRadarColorIndex = 0;
+  const removedRadarZoneNames = new Set();
+
+  function drawRadarZone(config, color) {
+    let entry = radarZones.get(config.name);
+    if (entry) {
+      if (entry.circleMax) map.removeLayer(entry.circleMax);
+      if (entry.circleMin) map.removeLayer(entry.circleMin);
+    } else {
+      entry = { color: color || RADAR_COLORS[nextRadarColorIndex++ % RADAR_COLORS.length] };
+    }
+    entry.config = config;
+    entry.circleMax = L.circle([config.centerLat, config.centerLon], {
+      radius: config.maxRangeKm * 1000, color: entry.color, weight: 2, fillOpacity: 0.08,
+    }).addTo(map).bindTooltip(config.name);
+    if (config.minRangeKm > 0) {
+      entry.circleMin = L.circle([config.centerLat, config.centerLon], {
+        radius: config.minRangeKm * 1000, color: entry.color, weight: 1, dashArray: '3,3', fillOpacity: 0,
+      }).addTo(map);
+    } else {
+      entry.circleMin = null;
+    }
+    radarZones.set(config.name, entry);
+    return entry;
+  }
+
+  function removeRadarZoneVisual(name) {
+    const entry = radarZones.get(name);
+    if (!entry) return;
+    if (entry.circleMax) map.removeLayer(entry.circleMax);
+    if (entry.circleMin) map.removeLayer(entry.circleMin);
+    radarZones.delete(name);
+  }
+
+  function zoneCardId(name) {
+    return 'radar-zone-card-' + name.replace(/[^a-zA-Z0-9_-]/g, '_');
+  }
+
+  function ensureZoneCard(name, color) {
+    const id = zoneCardId(name);
+    let card = document.getElementById(id);
+    if (card) return card;
+    card = document.createElement('div');
+    card.className = 'entity-card';
+    card.id = id;
+    card.dataset.zoneName = name;
+    card.innerHTML = `
+      <div class="entity-card-header">
+        <button type="button" class="entity-collapse-toggle" aria-label="Toggle details">&#9656;</button>
+        <strong><span class="entity-swatch" style="background:${color || '#999'}"></span>${name}</strong>
+        <button type="button" class="remove-entity-btn" title="Remove radar zone" aria-label="Remove radar zone">&#128465;</button>
+      </div>
+      <div class="entity-card-body collapsed">
+        <table>
+          <thead><tr><th></th><th>DB</th><th>Memory</th></tr></thead>
+          <tbody>
+            <tr><td>query time (ms)</td><td class="rz-db-time">-</td><td class="rz-mem-time">-</td></tr>
+            <tr><td>target count</td><td class="rz-db-count">-</td><td class="rz-mem-count">-</td></tr>
+          </tbody>
+        </table>
+        <div>start delta: <span class="rz-start-delta">-</span> ms | common: <span class="rz-common">-</span> | only db: <span class="rz-only-db">-</span> | only mem: <span class="rz-only-mem">-</span></div>
+        <div class="entity-verdict">waiting for first comparison...</div>
+      </div>
+    `;
+    document.getElementById('radar-zone-list').appendChild(card);
+    return card;
+  }
+
+  document.getElementById('radar-zone-list').addEventListener('click', async (e) => {
+    const card = e.target.closest('.entity-card');
+    if (!card) return;
+    if (e.target.classList.contains('entity-collapse-toggle')) {
+      const body = card.querySelector('.entity-card-body');
+      body.classList.toggle('collapsed');
+      e.target.innerHTML = body.classList.contains('collapsed') ? '&#9656;' : '&#9662;';
+      return;
+    }
+    if (!e.target.classList.contains('remove-entity-btn')) return;
+    const name = card.dataset.zoneName;
+    removedRadarZoneNames.add(name);
+    let res;
+    try {
+      res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones/' + encodeURIComponent(name), { method: 'DELETE' });
+    } catch (err) {
+      removedRadarZoneNames.delete(name);
+      alert('Failed to remove radar zone: ' + err);
+      return;
+    }
+    if (!res.ok) {
+      removedRadarZoneNames.delete(name);
+      alert('Failed to remove radar zone: ' + res.status);
+      return;
+    }
+    removeRadarZoneVisual(name);
+    card.remove();
+    benchmarkZoneInputs.delete(name);
+    excludedBenchmarkZones.delete(name);
+    renderBenchmarkZoneRows();
+  });
+
+  let placingRadar = false;
+  const placeRadarBtn = document.getElementById('place-radar-btn');
+  placeRadarBtn.addEventListener('click', () => {
+    placingRadar = !placingRadar;
+    placeRadarBtn.classList.toggle('active', placingRadar);
+    placeRadarBtn.textContent = placingRadar ? 'Click the map now...' : 'Click map to place radar';
+  });
+
+  const radarForm = document.getElementById('radar-zone-form');
+  const radarAddToggleBtn = document.getElementById('radar-add-toggle-btn');
+  const radarCancelBtn = document.getElementById('radar-cancel-btn');
+  radarAddToggleBtn.addEventListener('click', () => {
+    radarForm.hidden = false;
+    radarAddToggleBtn.hidden = true;
+  });
+  radarCancelBtn.addEventListener('click', () => {
+    radarForm.hidden = true;
+    radarAddToggleBtn.hidden = false;
+    radarForm.reset();
+  });
+  radarForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(radarForm).entries());
+    const config = {
+      name: data.name,
+      centerLat: Number(data.centerLat),
+      centerLon: Number(data.centerLon),
+      minRangeKm: Number(data.minRangeKm),
+      maxRangeKm: Number(data.maxRangeKm),
+      intervalMillis: Number(data.intervalMillis),
+    };
+    try {
+      const res = await fetch(CONFIG.replayGeneratorUrl + '/radar-zones', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config),
+      });
+      if (!res.ok) {
+        alert('Failed to add radar zone: ' + res.status);
+        return;
+      }
+      removedRadarZoneNames.delete(config.name);
+      const entry = drawRadarZone(config);
+      ensureZoneCard(config.name, entry.color);
+      renderBenchmarkZoneRows();
+      radarForm.hidden = true;
+      radarAddToggleBtn.hidden = false;
+    } catch (err) {
+      alert('Failed to add radar zone: ' + err);
+    }
+  });
+
+  function onRadarZoneAnalysis(msg) {
+    const a = JSON.parse(msg.body);
+    if (removedRadarZoneNames.has(a.zoneName)) return; // stray message for a zone we just removed
+    const card = ensureZoneCard(a.zoneName, radarZones.get(a.zoneName) && radarZones.get(a.zoneName).color);
+
+    if (!a.db || !a.memory) {
+      card.querySelector('.entity-verdict').textContent = 'waiting for both sides to report in...';
+      card.querySelector('.entity-verdict').style.color = '#555';
+      return;
+    }
+
+    card.querySelector('.rz-db-time').textContent = a.dbQueryTimeMs;
+    card.querySelector('.rz-mem-time').textContent = a.memoryQueryTimeMs;
+    card.querySelector('.rz-db-count').textContent = a.db.targetCount;
+    card.querySelector('.rz-mem-count').textContent = a.memory.targetCount;
+    card.querySelector('.rz-start-delta').textContent = a.startTimeDeltaMs;
+    card.querySelector('.rz-common').textContent = a.commonCount;
+    card.querySelector('.rz-only-db').textContent = a.onlyInDb.length;
+    card.querySelector('.rz-only-mem').textContent = a.onlyInMemory.length;
+
+    const faster = a.dbQueryTimeMs < a.memoryQueryTimeMs ? 'DB' : 'Memory';
+    // Floor at 0.5ms: both sides often round to 0ms for fast in-memory-scale queries,
+    // and dividing by a near-zero value produces meaningless "50000x faster" ratios.
+    const dbT = Math.max(a.dbQueryTimeMs, 0.5);
+    const memT = Math.max(a.memoryQueryTimeMs, 0.5);
+    const ratio = a.dbQueryTimeMs < a.memoryQueryTimeMs ? memT / dbT : dbT / memT;
+    const verdictEl = card.querySelector('.entity-verdict');
+    verdictEl.textContent = `${faster} is ${ratio.toFixed(2)}x faster - `
+      + (a.matched ? 'target sets match' : `MISMATCH: ${a.onlyInDb.length} only in db, ${a.onlyInMemory.length} only in memory`);
+    verdictEl.style.color = a.matched ? (faster === 'DB' ? '#1f77b4' : '#d62728') : '#e63946';
+  }
+
+  // Pick up any zones already defined (e.g. from before a page reload).
+  fetch(CONFIG.replayGeneratorUrl + '/radar-zones')
+    .then((res) => res.json())
+    .then((configs) => {
+      configs.forEach((config) => {
+        const entry = drawRadarZone(config);
+        ensureZoneCard(config.name, entry.color);
+      });
+      renderBenchmarkZoneRows();
+    })
+    .catch(() => { /* replay-generator not reachable yet; ignore */ });
 })();

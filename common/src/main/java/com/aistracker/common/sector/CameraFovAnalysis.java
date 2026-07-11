@@ -3,15 +3,13 @@ package com.aistracker.common.sector;
 import java.time.Instant;
 import java.util.List;
 
-/**
- * Published by query-results-manager to {@code sector-query-analysis} every time it has a fresh
- * pair (or a lone update while waiting on the other side) - the comparison the UI/Grafana read.
- */
-public class SectorQueryAnalysis {
+/** Published by query-results-manager to {@code camera-fov-analysis} - the UI/Grafana comparison for the camera FOV query. */
+public class CameraFovAnalysis {
 
+    private String cameraName;
     private Instant analyzedAt;
-    private QueryResultMessage db;
-    private QueryResultMessage memory;
+    private CameraFovResultMessage db;
+    private CameraFovResultMessage memory;
     private Long dbQueryTimeMs;
     private Long memoryQueryTimeMs;
     private Long startTimeDeltaMs;
@@ -20,20 +18,12 @@ public class SectorQueryAnalysis {
     private List<String> onlyInMemory;
     private boolean matched;
 
-    public QueryResultMessage getDb() {
-        return db;
+    public String getCameraName() {
+        return cameraName;
     }
 
-    public void setDb(QueryResultMessage db) {
-        this.db = db;
-    }
-
-    public QueryResultMessage getMemory() {
-        return memory;
-    }
-
-    public void setMemory(QueryResultMessage memory) {
-        this.memory = memory;
+    public void setCameraName(String cameraName) {
+        this.cameraName = cameraName;
     }
 
     public Instant getAnalyzedAt() {
@@ -42,6 +32,22 @@ public class SectorQueryAnalysis {
 
     public void setAnalyzedAt(Instant analyzedAt) {
         this.analyzedAt = analyzedAt;
+    }
+
+    public CameraFovResultMessage getDb() {
+        return db;
+    }
+
+    public void setDb(CameraFovResultMessage db) {
+        this.db = db;
+    }
+
+    public CameraFovResultMessage getMemory() {
+        return memory;
+    }
+
+    public void setMemory(CameraFovResultMessage memory) {
+        this.memory = memory;
     }
 
     public Long getDbQueryTimeMs() {

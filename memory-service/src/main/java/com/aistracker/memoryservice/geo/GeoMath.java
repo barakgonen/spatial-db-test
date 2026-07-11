@@ -16,4 +16,21 @@ final class GeoMath {
         double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
         return EARTH_RADIUS_KM * c;
     }
+
+    /** Initial great-circle bearing from (lat1,lon1) to (lat2,lon2), in degrees, 0=North clockwise, normalized to [0,360). */
+    static double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
+        double lat1Rad = Math.toRadians(lat1);
+        double lat2Rad = Math.toRadians(lat2);
+        double dLonRad = Math.toRadians(lon2 - lon1);
+        double y = Math.sin(dLonRad) * Math.cos(lat2Rad);
+        double x = Math.cos(lat1Rad) * Math.sin(lat2Rad) - Math.sin(lat1Rad) * Math.cos(lat2Rad) * Math.cos(dLonRad);
+        double bearing = Math.toDegrees(Math.atan2(y, x));
+        return (bearing + 360) % 360;
+    }
+
+    /** True if {@code bearingDeg} falls within {@code halfAngleDeg} of {@code courseDeg}, wrapping through 0/360. */
+    static boolean isWithinCone(double bearingDeg, double courseDeg, double halfAngleDeg) {
+        double diff = ((bearingDeg - courseDeg + 540) % 360) - 180;
+        return Math.abs(diff) <= halfAngleDeg;
+    }
 }

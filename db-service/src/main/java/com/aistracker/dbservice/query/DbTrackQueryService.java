@@ -58,4 +58,16 @@ public class DbTrackQueryService implements TrackQueryService {
     public List<Track> nearest(double lat, double lon, int limit) {
         return trackRepository.findNearest(lat, lon, limit).stream().map(TrackEntity::toTrack).toList();
     }
+
+    @Override
+    public List<Track> inFieldOfView(double cameraLat, double cameraLon, double courseDeg, double halfAngleDeg, double maxRangeKm) {
+        return trackRepository.findInFieldOfView(cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm * 1000.0)
+                .stream().map(TrackEntity::toTrack).toList();
+    }
+
+    @Override
+    public List<Track> inRadarZone(double centerLat, double centerLon, double minRangeKm, double maxRangeKm) {
+        return trackRepository.findInRadarZone(centerLat, centerLon, minRangeKm * 1000.0, maxRangeKm * 1000.0)
+                .stream().map(TrackEntity::toTrack).toList();
+    }
 }

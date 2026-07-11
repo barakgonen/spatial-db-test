@@ -62,6 +62,25 @@ public abstract class AbstractTrackController {
         return timed("tracks.nearest", () -> queryService().nearest(lat, lon, limit));
     }
 
+    @GetMapping("/in-fov")
+    public List<Track> inFieldOfView(@RequestParam double cameraLat,
+                                      @RequestParam double cameraLon,
+                                      @RequestParam double courseDeg,
+                                      @RequestParam(defaultValue = "15") double halfAngleDeg,
+                                      @RequestParam(defaultValue = "200") double maxRangeKm) {
+        return timed("tracks.inFieldOfView",
+                () -> queryService().inFieldOfView(cameraLat, cameraLon, courseDeg, halfAngleDeg, maxRangeKm));
+    }
+
+    @GetMapping("/in-radar-zone")
+    public List<Track> inRadarZone(@RequestParam double centerLat,
+                                    @RequestParam double centerLon,
+                                    @RequestParam(defaultValue = "0") double minRangeKm,
+                                    @RequestParam double maxRangeKm) {
+        return timed("tracks.inRadarZone",
+                () -> queryService().inRadarZone(centerLat, centerLon, minRangeKm, maxRangeKm));
+    }
+
     private <T> T timed(String metricName, Supplier<T> supplier) {
         Timer.Sample sample = Timer.start(meterRegistry);
         try {

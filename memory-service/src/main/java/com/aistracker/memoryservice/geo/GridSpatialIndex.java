@@ -118,4 +118,12 @@ public class GridSpatialIndex {
     public static double distanceKm(double lat1, double lon1, double lat2, double lon2) {
         return GeoMath.haversineKm(lat1, lon1, lat2, lon2);
     }
+
+    public static double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
+        return GeoMath.bearingDeg(lat1, lon1, lat2, lon2);
+    }
+
+    public static boolean isWithinCone(double bearingDeg, double courseDeg, double halfAngleDeg) {
+        return GeoMath.isWithinCone(bearingDeg, courseDeg, halfAngleDeg);
+    }
 }

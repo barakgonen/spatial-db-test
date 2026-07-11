@@ -43,67 +43,73 @@
         <pre id="selected-details">Click a vessel marker for details</pre>
       </section>
 
-      <section id="search-panel">
-        <h2>Geospatial Search</h2>
-        <label>Search via
-          <select id="search-arch">
-            <option value="db">DB</option>
-            <option value="memory">Memory</option>
-          </select>
-        </label>
-        <button id="search-area-btn">Search vessels in current view</button>
-        <div id="search-results"></div>
-      </section>
+      <section id="simulation-panel">
+        <h2>Simulation</h2>
 
-      <section id="benchmark-panel">
-        <h2>Benchmark Control</h2>
+        <h3>Radar Zones</h3>
+        <p class="hint">Define one or more radar zones - a static coverage annulus (min/max range, all directions) per radar. Vessels are generated inside active zones. Each zone runs its own recurring detection query independently on both backends, compared the same way as the other subscriptions.</p>
+        <button type="button" id="radar-add-toggle-btn" class="add-entity-btn">+ Add Radar Zone</button>
+        <form id="radar-zone-form" class="collapsible-form" hidden>
+          <label>Name <input type="text" name="name" value="radar1" /></label>
+          <div class="button-row">
+            <button type="button" id="place-radar-btn">Click map to place radar</button>
+          </div>
+          <label>Center lat <input type="number" step="0.0001" name="centerLat" required /></label>
+          <label>Center lon <input type="number" step="0.0001" name="centerLon" required /></label>
+          <label>Min range (km) <input type="number" step="1" name="minRangeKm" value="0" min="0" /></label>
+          <label>Max range (km) <input type="number" step="1" name="maxRangeKm" value="150" min="1" /></label>
+          <label>Interval (ms) <input type="number" name="intervalMillis" value="1000" min="10" /></label>
+          <div class="button-row">
+            <button type="submit" id="radar-add-btn">Add / Update Zone</button>
+            <button type="button" id="radar-cancel-btn">Cancel</button>
+          </div>
+        </form>
+        <div id="radar-zone-list"></div>
+
+        <h3>Cameras</h3>
+        <p class="hint">Define one or more cameras. Each camera's field of view is targets within <code>maxRangeKm</code> whose bearing from the camera is within <code>&plusmn;halfAngleDeg</code> of <code>courseDeg</code>. Each camera runs its own recurring detection query independently on both backends, compared the same way as the other subscriptions.</p>
+        <button type="button" id="camera-add-toggle-btn" class="add-entity-btn">+ Add Camera</button>
+        <form id="camera-fov-form" class="collapsible-form" hidden>
+          <label>Name <input type="text" name="name" value="camera1" /></label>
+          <div class="button-row">
+            <button type="button" id="place-camera-btn">Click map to place camera</button>
+          </div>
+          <label>Camera lat <input type="number" step="0.0001" name="cameraLat" required /></label>
+          <label>Camera lon <input type="number" step="0.0001" name="cameraLon" required /></label>
+          <label>Course (deg, 0=N) <input type="number" step="1" name="courseDeg" value="0" required /></label>
+          <label>Half-angle (deg) <input type="number" step="1" name="halfAngleDeg" value="15" min="0" max="180" /></label>
+          <label>Max range (km) <input type="number" step="1" name="maxRangeKm" value="200" min="1" /></label>
+          <label>Interval (ms) <input type="number" name="intervalMillis" value="1000" min="10" /></label>
+          <div class="button-row">
+            <button type="submit" id="camera-add-btn">Add / Update Camera</button>
+            <button type="button" id="camera-cancel-btn">Cancel</button>
+          </div>
+        </form>
+        <div id="camera-fov-list"></div>
+
+        <h3>Simulation Settings</h3>
+        <p class="hint">Each radar zone above gets its own vessel count and reporting rate - vessels for a zone are generated confined to it, and each zone's group ticks on its own schedule.</p>
         <form id="benchmark-form">
           <label>Name <input type="text" name="name" value="test1" /></label>
-          <label>Vessels <input type="number" name="vesselCount" value="100" min="1" /></label>
-          <label>Rate (updates/sec/vessel) <input type="number" step="0.1" name="updateRatePerSecPerVessel" value="1" min="0.1" /></label>
+          <div id="benchmark-zone-rows"></div>
+          <p id="benchmark-no-zones-hint" class="hint">No radar zones defined yet - add one above first.</p>
+          <div id="benchmark-add-zone-row" class="button-row" hidden>
+            <select id="benchmark-add-zone-select"></select>
+            <button type="button" id="benchmark-add-zone-btn">+ Add to benchmark</button>
+          </div>
           <label>Burst duration (sec) <input type="number" name="burstDurationSec" value="40" min="1" /></label>
           <label>Burst interval (sec) <input type="number" name="burstIntervalSec" value="60" min="1" /></label>
           <label>Total duration (sec) <input type="number" name="totalDurationSec" value="1800" min="1" /></label>
           <div class="button-row">
-            <button type="submit" id="start-btn">Start</button>
-            <button type="button" id="stop-btn">Stop</button>
+            <button type="submit" id="start-btn" disabled>&#9654; Play</button>
+            <button type="button" id="stop-btn">&#9632; Stop</button>
           </div>
         </form>
+        <div id="benchmark-progress-wrap" class="progress-wrap" hidden>
+          <div class="progress-bar"><div id="benchmark-progress-fill" class="progress-fill"></div></div>
+          <div id="benchmark-progress-label" class="hint">0%</div>
+        </div>
         <pre id="benchmark-status">idle</pre>
-      </section>
-
-      <section id="sector-subscription-panel">
-        <h2>Sector Subscription (live)</h2>
-        <p class="hint">Sends the sector config directly to db-service and memory-service. Each queries its own storage on its own timer and publishes a <code>QueryResultMessage</code> to Kafka; <code>query-results-manager</code> correlates the two streams and publishes a live comparison, delivered to this panel the same way live tracks are (Kafka topic &rarr; websocket-gateway &rarr; WS).</p>
-        <form id="sector-subscription-form">
-          <label>Name <input type="text" name="name" value="sub1" /></label>
-          <div class="button-row">
-            <button type="button" id="use-view-btn">Use current map view</button>
-          </div>
-          <label>Min lat <input type="number" step="0.0001" name="minLat" required /></label>
-          <label>Min lon <input type="number" step="0.0001" name="minLon" required /></label>
-          <label>Max lat <input type="number" step="0.0001" name="maxLat" required /></label>
-          <label>Max lon <input type="number" step="0.0001" name="maxLon" required /></label>
-          <label>Interval (ms) <input type="number" name="intervalMillis" value="1000" min="10" /></label>
-          <div class="button-row">
-            <button type="submit" id="sub-start-btn">Start</button>
-            <button type="button" id="sub-stop-btn">Stop</button>
-          </div>
-        </form>
-        <table id="sector-subscription-results">
-          <thead>
-            <tr><th></th><th>DB</th><th>Memory</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>query time (ms)</td><td id="ss-db-time">-</td><td id="ss-mem-time">-</td></tr>
-            <tr><td>target count</td><td id="ss-db-count">-</td><td id="ss-mem-count">-</td></tr>
-          </tbody>
-        </table>
-        <div>Query start-time delta: <span id="ss-start-delta">-</span> ms</div>
-        <div>Common targets: <span id="ss-common">-</span></div>
-        <div>Only in DB: <span id="ss-only-db">-</span></div>
-        <div>Only in Memory: <span id="ss-only-mem">-</span></div>
-        <div id="sector-subscription-verdict"></div>
       </section>
     </aside>
   </main>
